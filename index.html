@@ -2,7 +2,7 @@
 <html lang="pt-BR" data-theme="light">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ClimaSul OS — Ordens de serviço</title>
 <meta name="description" content="Protótipo de SaaS de ordem de serviço para microempresa de climatização. Dados fictícios.">
 <script>
@@ -11,7 +11,7 @@
     if(!t) t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
     document.documentElement.dataset.theme=t;}catch(e){}})();
 </script>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <div class="app">
@@ -79,6 +79,6 @@
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-<script src="app.js"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
