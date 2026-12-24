@@ -1576,20 +1576,22 @@ function baixarPdfOrcamento(o){
   toast(`PDF do ORC-${o.numero} baixado.`);
 }
 async function compartilharPdfWhatsApp(o){
-  const c=cliente(o.clienteId),blob=gerarPdfOrcamento(o),nome=nomePdfOrc(o);
-  const texto=`Olá, ${c?.nome||""}! Aqui é da ${state.config.empresa}. Segue o orçamento ORC-${o.numero} (${o.servico}) em PDF, no valor de ${brl(totalOrc(o))}.`;
+  const blob=gerarPdfOrcamento(o),nome=nomePdfOrc(o);
   const arquivo=new File([blob],nome,{type:"application/pdf"});
+  // Só o arquivo, sem text/title: com texto junto o WhatsApp manda uma
+  // mensagem separada antes do PDF (foi a reclamação). Nada de e-mail aqui.
   if(navigator.canShare&&navigator.canShare({files:[arquivo]})){
-    try{await navigator.share({files:[arquivo],title:`Orçamento ORC-${o.numero}`,text:texto});
+    try{await navigator.share({files:[arquivo]});
       registrar(o,"PDF compartilhado pelo menu do aparelho");save();
       toast("PDF compartilhado. Se enviou pro cliente, marque como enviado.");
       return;
     }catch(e){if(e&&e.name==="AbortError")return}
   }
+  // Sem share de arquivo (computador): baixa e a pessoa anexa. Nunca abrir
+  // wa.me com texto neste fluxo.
   baixarBlob(blob,nome);
   registrar(o,"PDF baixado para anexar no WhatsApp");save();
-  window.open(waLink(c?.fone,texto+" Vou anexar o PDF aqui na conversa."),"_blank","noopener");
-  toast("PDF baixado e WhatsApp aberto: anexe o arquivo baixado na conversa. Depois marque como enviado.");
+  toast("PDF baixado, anexe no WhatsApp. Depois marque como enviado.");
 }
 
 function screenOrcamento(id){
@@ -1634,7 +1636,7 @@ function screenOrcamento(id){
         <a class="btn soft" id="enviar-wa" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgWa))}">Enviar link de aprovação no WhatsApp</a>
         ${o.token?`<a class="btn ghost" href="#/o/${o.token}?preview=1" target="_blank" rel="noopener">Prévia do cliente (só leitura)</a>`:""}
       </div>
-      <p class="faint small">PDF A4 com itens, total, validade, garantia e assinaturas. No celular, compartilhar abre o menu do aparelho pra mandar o arquivo no WhatsApp; no computador, baixa o PDF e abre a conversa pra anexar.</p>
+      <p class="faint small">PDF A4 com itens, total, validade, garantia e assinaturas. Compartilhar manda só o arquivo PDF, sem texto junto: no celular abre o menu do aparelho pra escolher o WhatsApp; no computador baixa o PDF pra você anexar na conversa.</p>
       <div class="row">
         ${["rascunho","alteracao","recusado"].includes(o.status)||orcExpirado(o)
           ?`<button class="btn soft" id="marcar-enviado">Marcar como enviado</button>`:""}
