@@ -1,5 +1,5 @@
 "use strict";
-/* ClimaSul OS v3 — protótipo navegável com lógica corrigida.
+/* ClimaSul OS v4 — protótipo navegável, conserto geral da análise v2.
    Orçamento ≠ OS. Página do cliente isolada por token (#/o/<token>).
    Tudo amarrado ao ID certo. Dinheiro em centavos. Datas ISO.
    Sem login/banco/host real nesta fase: estado salvo no aparelho.
@@ -12,7 +12,7 @@ const brl=cent=>(cent/100).toLocaleString("pt-BR",{style:"currency",currency:"BR
 const uid=p=>p+"_"+Math.random().toString(36).slice(2,9);
 const token=()=>{const a=new Uint8Array(18);crypto.getRandomValues(a);return [...a].map(b=>b.toString(16).padStart(2,"0")).join("")};
 const hojeISO=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
-const addDias=(iso,n)=>{const d=new Date(iso+"T12:00:00");d.setDate(d.getDate()+n);return d.toISOString().slice(0,10)};
+const addDias=(iso,n)=>{const[a,m,d]=iso.split("-").map(Number);const dt=new Date(a,m-1,d+n);return dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0")};
 const fmtData=iso=>iso?new Date(iso+"T12:00:00").toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric"}):"—";
 const fmtDataCurta=iso=>iso?new Date(iso+"T12:00:00").toLocaleDateString("pt-BR",{weekday:"short",day:"2-digit",month:"2-digit"}):"—";
 const diasEntre=(a,b)=>Math.round((new Date(b+"T12:00:00")-new Date(a+"T12:00:00"))/86400000);
@@ -31,7 +31,7 @@ function parseMoney(s){
   else if(/^\d+$/.test(t))t=t;
   else return null;
   const v=Math.round(parseFloat(t)*100);
-  return Number.isFinite(v)&&v>=0?v:null;
+  return Number.isFinite(v)&&v>=0&&v<=1000000000?v:null; /* teto R$ 10 milhões: acima é erro de digitação */
 }
 const icons={
   hoje:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>',
@@ -40,7 +40,7 @@ const icons={
   agenda:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   clientes:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5 6.5-5s5.7 1.6 6.5 5M16 5.2a3.5 3.5 0 0 1 0 6.1M17.8 15.3c2 .6 3.3 2.1 3.7 4.7"/></svg>',
   fin:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/></svg>',
-  config:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>',
+  config:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>',
   busca:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>',
   sol:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M19.4 4.6l-1.8 1.8M6.4 17.6l-1.8 1.8"/></svg>',
   lua:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>',
@@ -63,7 +63,7 @@ const CHECKLISTS={
 const SERVICOS=Object.keys(CHECKLISTS);
 
 /* ---------------- estado ---------------- */
-const LS_KEY="climasul-os-v3";
+const LS_KEY="climasul-os-v3"; /* mesma chave: migra dados existentes, não apaga */
 function seed(){
   const h=hojeISO();
   const cli=[
@@ -133,25 +133,65 @@ function seed(){
      pagamentos:[],vencimento:null,garantiaDias:90,execucao:execVazia(),concluidaEm:null,
      historico:hist([addDias(h,-1),"Retorno de garantia agendado"])}
   ];
-  return {versao:3,clientes:cli,equipamentos:eq,orcamentos:orc,ordens:ord,
+  orc.forEach(o=>{o.versoes=[{versao:o.versao,itens:JSON.parse(JSON.stringify(o.itens)),descontoCent:o.descontoCent,totalCent:Math.max(0,o.itens.reduce((x,i)=>x+i.qtd*i.valorCent,0)-o.descontoCent),criadoEm:o.criadoEm}]});
+  ord.forEach(o=>{o.retornoGarantia=o.id==="os_1031";o.execucoesAnteriores=[];const oo=orc.find(x=>x.id===o.orcamentoId);o.itensSnapshot=oo?JSON.parse(JSON.stringify(oo.itens)):[];o.descontoSnapshotCent=oo?oo.descontoCent:0});
+  return {versao:4,clientes:cli,equipamentos:eq,orcamentos:orc,ordens:ord,
     seqOrc:1043,seqOs:1042,
     config:{empresa:"ClimaSul OS",cidade:"Camboriú/SC",dono:"Marcos Almeida",whatsEmpresa:"47999887766",
       pix:"financeiro@climasul.example",garantiaPadrao:90,tecnicos:["Marcos","Rafael"]}};
 }
-let state;
-try{const raw=localStorage.getItem(LS_KEY);state=raw?JSON.parse(raw):seed();
-  if(!state||state.versao!==3)state=seed();}catch(e){state=seed();}
-function save(){try{localStorage.setItem(LS_KEY,JSON.stringify(state))}catch(e){}}
+let state,persistErro=null,recuperouBackup=false;
+function migrar(st){
+  if(!st||!Array.isArray(st.clientes)||!Array.isArray(st.orcamentos)||!Array.isArray(st.ordens))return null;
+  st.equipamentos=st.equipamentos||[];st.config=st.config||seed().config;
+  st.seqOrc=st.seqOrc||1043;st.seqOs=st.seqOs||1042;
+  st.orcamentos.forEach(o=>{if(!Array.isArray(o.versoes)||!o.versoes.length)
+    o.versoes=[{versao:o.versao||1,itens:JSON.parse(JSON.stringify(o.itens||[])),descontoCent:o.descontoCent||0,
+      totalCent:Math.max(0,(o.itens||[]).reduce((x,i)=>x+i.qtd*i.valorCent,0)-(o.descontoCent||0)),criadoEm:o.criadoEm||hojeISO()}];
+    o.historico=o.historico||[]});
+  st.ordens.forEach(o=>{o.pagamentos=o.pagamentos||[];o.historico=o.historico||[];
+    o.execucao=o.execucao||{checklist:{},fotoAntes:null,fotoDepois:null,assinatura:null,clienteAusente:false,ausenteMotivo:"",observacoes:""};
+    o.execucao.checklistNA=o.execucao.checklistNA||{};o.execucoesAnteriores=o.execucoesAnteriores||[];
+    if(o.retornoGarantia===undefined)o.retornoGarantia=false;
+    if(!o.itensSnapshot){const oo=st.orcamentos.find(x=>x.id===o.orcamentoId);
+      o.itensSnapshot=oo?JSON.parse(JSON.stringify(oo.itens)):[];o.descontoSnapshotCent=oo?oo.descontoCent:0}});
+  st.versao=4;return st;
+}
+try{const raw=localStorage.getItem(LS_KEY);
+  if(!raw)state=seed();
+  else{try{state=migrar(JSON.parse(raw));if(!state)throw new Error("formato")}
+    catch(e){try{localStorage.setItem(LS_KEY+"-backup-corrompido",raw)}catch(_){ }
+      state=seed();recuperouBackup=true}}
+}catch(e){state=seed();}
+let avisouPersist=false;
+function save(){
+  try{localStorage.setItem(LS_KEY,JSON.stringify(state));persistErro=null;return true}
+  catch(e){persistErro="Não consegui salvar neste aparelho (espaço cheio?). Exporte em Configurações antes de fechar.";
+    if(!avisouPersist){avisouPersist=true;setTimeout(()=>toast(persistErro),50)}
+    return false}
+}
 save();
+window.addEventListener("storage",e=>{
+  if(e.key!==LS_KEY||!e.newValue)return;
+  try{const novo=migrar(JSON.parse(e.newValue));if(novo){state=novo;render();
+    toast("Dados atualizados em outra aba foram carregados.")}}catch(_){ }
+});
 const cliente=id=>state.clientes.find(c=>c.id===id);
 const equip=id=>state.equipamentos.find(e=>e.id===id);
 const orcById=id=>state.orcamentos.find(o=>o.id===id);
 const osById=id=>state.ordens.find(o=>o.id===id);
 const totalOrc=o=>Math.max(0,o.itens.reduce((s,i)=>s+i.qtd*i.valorCent,0)-(o.descontoCent||0));
-const pagoOs=os=>os.pagamentos.reduce((s,p)=>s+p.valorCent,0);
+const pagoOs=os=>os.pagamentos.filter(p=>!p.estornado).reduce((s,p)=>s+p.valorCent,0);
 const saldoOs=os=>Math.max(0,os.valorCent-pagoOs(os));
 /* dívida real: só OS concluída (ou vencida) com saldo. Orçamento e serviço futuro não são dívida. */
 const ehDivida=os=>os.status!=="cancelada"&&saldoOs(os)>0&&(os.status==="concluida"||(os.vencimento&&os.vencimento<hojeISO()));
+const expiraEm=o=>o.enviadoEm?addDias(o.enviadoEm,o.validadeDias):null;
+const orcExpirado=o=>["enviado","visualizado"].includes(o.status)&&expiraEm(o)&&expiraEm(o)<hojeISO();
+const statusOrc=o=>orcExpirado(o)?"expirado":o.status;
+const aguardandoOrc=o=>["enviado","visualizado"].includes(o.status)&&!orcExpirado(o);
+const chipOrc=o=>chip(STATUS_ORC,statusOrc(o));
+const janelaMin=j=>{const m=String(j||"").match(/(\d{1,2})h(?:(\d{2}))?\s*[–-]\s*(\d{1,2})h(?:(\d{2}))?/);
+  return m?[+m[1]*60+(+m[2]||0),+m[3]*60+(+m[4]||0)]:null};
 const initials=n=>n.split(/\s+/).filter(Boolean).slice(0,2).map(p=>p[0]).join("").toUpperCase();
 function registrar(obj,texto){obj.historico.push({data:hojeISO(),texto})}
 
@@ -169,12 +209,12 @@ function alternarTema(){
 }
 
 /* ---------------- modal / toast com desfazer ---------------- */
-let modalCleanup=null;
-function fecharModal(){if(modalCleanup)modalCleanup();modalCleanup=null;$("#modal-root").innerHTML=""}
+let modalCleanup=null,modalOnClose=null;
+function fecharModal(){if(modalCleanup)modalCleanup();modalCleanup=null;$("#modal-root").innerHTML="";if(modalOnClose){const f=modalOnClose;modalOnClose=null;f()}}
 function abrirModal(html){
   fecharModal();
   const root=$("#modal-root");
-  root.innerHTML=`<div class="modal-back"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+  root.innerHTML=`<div class="modal-back"><div class="modal" role="dialog" aria-modal="true" aria-label="Janela de confirmação">${html}</div></div>`;
   const back=$(".modal-back",root),box=$(".modal",root);
   const antes=document.activeElement;
   const focaveis=()=>$$("button,input,select,textarea,a[href]",box).filter(el=>!el.disabled);
@@ -194,6 +234,7 @@ function abrirModal(html){
 }
 function confirmar({titulo,texto,confirmarLabel="Confirmar",perigo=false,campo=null}){
   return new Promise(resolve=>{
+    let resolvido=false;const fim=v=>{if(!resolvido){resolvido=true;resolve(v)}};
     const box=abrirModal(`
       <h2>${esc(titulo)}</h2>
       ${texto?`<p class="muted">${esc(texto)}</p>`:""}
@@ -207,7 +248,8 @@ function confirmar({titulo,texto,confirmarLabel="Confirmar",perigo=false,campo=n
         <button class="btn ghost" data-act="cancelar">Voltar</button>
         <button class="btn ${perigo?"danger-solid":""}" data-act="ok">${esc(confirmarLabel)}</button>
       </div>`);
-    $("[data-act=cancelar]",box).onclick=()=>{fecharModal();resolve(null)};
+    modalOnClose=()=>fim(null); /* depois de abrir: fecharModal da abertura não resolve */
+    $("[data-act=cancelar]",box).onclick=()=>{fecharModal()};
     $("[data-act=ok]",box).onclick=()=>{
       let valor=true;
       if(campo){valor=$("#modal-campo",box).value.trim();
@@ -215,7 +257,7 @@ function confirmar({titulo,texto,confirmarLabel="Confirmar",perigo=false,campo=n
           e.textContent=campo.erro||"Preencha este campo.";e.hidden=false;$("#modal-campo",box).focus();return}
         if(campo.validar){const erro=campo.validar(valor);
           if(erro){const e=$("#modal-erro",box);e.textContent=erro;e.hidden=false;return}}}
-      fecharModal();resolve(valor);
+      modalOnClose=null;fecharModal();fim(valor);
     };
   });
 }
@@ -232,6 +274,12 @@ function toast(msg,desfazer){
 }
 const snapshot=()=>JSON.stringify(state);
 function restaurar(snap){state=JSON.parse(snap);save();render()}
+/* desfazer pontual: só desfaz se nada mudou depois da ação (não apaga ação nova) */
+function toastDesfazer(msg,antes){
+  const depois=snapshot();
+  toast(msg,()=>{if(snapshot()!==depois){toast("Outra alteração foi feita depois — desfazer cancelado pra não apagar nada.");return}
+    restaurar(antes);toast("Desfeito.")});
+}
 
 /* ---------------- shell ---------------- */
 const NAV=[
@@ -240,14 +288,14 @@ const NAV=[
   ["financeiro","Financeiro","fin"],["config","Configurações","config"]
 ];
 function shell(conteudo,rotaAtual){
-  const aguardando=state.orcamentos.filter(o=>o.status==="enviado"||o.status==="visualizado").length;
+  const aguardando=state.orcamentos.filter(aguardandoOrc).length;
   const cfg=state.config;
   return `<div class="shell">
   <aside class="sidebar">
     <div class="logo"><div class="logo-mark">${icons.floco}</div>
-      <div><b>${esc(cfg.empresa)}</b><span>Climatização · ${esc(cfg.cidade)}</span></div></div>
+      <div><b>${esc(cfg.empresa)}</b><span>${esc(cfg.cidade)}</span></div></div>
     <nav aria-label="Principal">
-    ${NAV.map(([rota,label,ic])=>`<a class="nav-item ${rotaAtual===rota?"active":""}" href="#/${rota}">${icons[ic]}${label}
+    ${NAV.map(([rota,label,ic])=>`<a class="nav-item ${rotaAtual===rota?"active":""}" ${rotaAtual===rota?'aria-current="page"':""} href="#/${rota}">${icons[ic]}${label}
       ${rota==="orcamentos"&&aguardando?`<span class="nav-badge" aria-label="${aguardando} aguardando aprovação">${aguardando}</span>`:""}</a>`).join("")}
     </nav>
     <div class="sidebar-foot"><div class="user-chip"><div class="avatar">${esc(initials(cfg.dono))}</div>
@@ -258,24 +306,36 @@ function shell(conteudo,rotaAtual){
       <form class="search" id="busca-form" role="search">${icons.busca}
         <input id="busca" type="search" placeholder="Buscar cliente, OS ou orçamento…" aria-label="Buscar" enterkeyhint="search"></form>
       <div class="spacer"></div>
-      <button class="icon-btn" id="btn-tema" aria-label="Alternar tema claro/escuro">${temaAtual()==="dark"?icons.sol:icons.lua}</button>
+      <button class="icon-btn" id="btn-tema" aria-label="Alternar tema claro/escuro" aria-pressed="${temaAtual()==="dark"}">${temaAtual()==="dark"?icons.sol:icons.lua}</button>
       <a class="btn" href="#/novo-orcamento">+ <span class="btn-label">Novo orçamento</span></a>
     </header>
-    <main class="screen">${conteudo}</main>
+    <main class="screen">${persistErro?`<div class="notice warn" role="alert">${esc(persistErro)}</div>`:""}${recuperouBackup?`<div class="notice warn" role="alert">Dados salvos estavam corrompidos: guardei uma cópia de backup neste navegador e restaurei a demonstração.</div>`:""}${conteudo}</main>
   </div>
   <nav class="bottomnav" aria-label="Principal">
-    ${[["hoje","Hoje","hoje"],["orcamentos","Orçamentos","orc"],["ordens","Ordens","os"],["agenda","Agenda","agenda"],["financeiro","Financeiro","fin"]]
-      .map(([rota,label,ic])=>`<a href="#/${rota}" class="${rotaAtual===rota?"active":""}">${icons[ic]}${label}</a>`).join("")}
+    ${[["hoje","Hoje","hoje"],["orcamentos","Orçamentos","orc"],["ordens","Ordens","os"],["agenda","Agenda","agenda"]]
+      .map(([rota,label,ic])=>`<a href="#/${rota}" class="${rotaAtual===rota?"active":""}" ${rotaAtual===rota?'aria-current="page"':""}>${icons[ic]}${label}</a>`).join("")}
+    <button type="button" id="btn-mais" class="${["clientes","financeiro","config"].includes(rotaAtual)?"active":""}" aria-haspopup="dialog">${icons.config}Mais</button>
   </nav></div>`;
 }
 function ligarShell(){
   $("#btn-tema")?.addEventListener("click",alternarTema);
+  $("#btn-mais")?.addEventListener("click",()=>{
+    const box=abrirModal(`<h2>Mais</h2><nav class="stack" aria-label="Mais telas">
+      <a class="btn ghost" href="#/clientes">Clientes</a>
+      <a class="btn ghost" href="#/financeiro">Financeiro</a>
+      <a class="btn ghost" href="#/config">Configurações</a>
+      <a class="btn" href="#/novo-orcamento">+ Novo orçamento</a></nav>`);
+    $$("a",box).forEach(a=>a.onclick=()=>fecharModal());
+  });
   $("#busca-form")?.addEventListener("submit",e=>{
     e.preventDefault();
-    const q=norm($("#busca").value.trim());if(!q)return;
-    const cli=state.clientes.find(c=>norm(c.nome).includes(q)||soDigitos(c.fone).includes(soDigitos(q)));
-    const os=state.ordens.find(o=>String(o.numero)===q.replace("#",""));
-    const orc=state.orcamentos.find(o=>String(o.numero)===q.replace("#",""));
+    const bruto=$("#busca").value.trim();const q=norm(bruto);if(!q)return;
+    const dig=soDigitos(bruto);
+    const num=bruto.replace(/^(os|orc)[-#\s]*/i,"").replace("#","");
+    const querOs=/^os[-#\s]/i.test(bruto),querOrc=/^orc[-#\s]/i.test(bruto);
+    const cli=state.clientes.find(c=>norm(c.nome).includes(q)||(dig.length>=4&&soDigitos(c.fone).includes(dig)));
+    const os=!querOrc?state.ordens.find(o=>String(o.numero)===num):null;
+    const orc=!querOs?state.orcamentos.find(o=>String(o.numero)===num):null;
     if(os)location.hash="#/os/"+os.id;
     else if(orc)location.hash="#/orcamento/"+orc.id;
     else if(cli)location.hash="#/cliente/"+cli.id;
@@ -295,23 +355,26 @@ const dataLonga=()=>new Date().toLocaleDateString("pt-BR",{weekday:"long",day:"n
 function screenHoje(){
   const h=hojeISO(),cfg=state.config;
   const visitasHoje=state.ordens.filter(o=>o.agendamento?.data===h&&["agendada","em_execucao"].includes(o.status));
-  const aguardando=state.orcamentos.filter(o=>["enviado","visualizado"].includes(o.status));
+  const aguardando=state.orcamentos.filter(aguardandoOrc);
+  const expirados=state.orcamentos.filter(orcExpirado);
   const dividas=state.ordens.filter(ehDivida);
   const totalDivida=dividas.reduce((s,o)=>s+saldoOs(o),0);
   const aExecutar=state.ordens.filter(o=>["aberta","agendada","em_execucao","aguardando_peca"].includes(o.status));
-  const retornos=state.ordens.filter(o=>o.status==="agendada"&&o.valorCent===0);
+  const retornos=state.ordens.filter(o=>o.status==="agendada"&&o.retornoGarantia);
   const atencao=[];
+  expirados.forEach(o=>atencao.push({peso:1,titulo:`Orçamento ORC-${o.numero} expirou`,
+      sub:`${cliente(o.clienteId)?.nome} · ${brl(totalOrc(o))} · reenvie ou edite`,href:"# /orcamento/"+o.id,acao:"Reenviar"}));
   aguardando.forEach(o=>{const dias=o.enviadoEm?diasEntre(o.enviadoEm,h):0;
-    atencao.push({peso:dias>=1?1:4,titulo:`Orçamento #${o.numero} ${dias>=1?`sem resposta há ${dias} dia${dias>1?"s":""}`:"aguardando resposta"}`,
+    atencao.push({peso:dias>=1?1:4,titulo:`Orçamento ORC-${o.numero} ${dias>=1?`sem resposta há ${dias} dia${dias>1?"s":""}`:"aguardando resposta"}`,
       sub:`${cliente(o.clienteId)?.nome} · ${brl(totalOrc(o))}`,href:"# /orcamento/"+o.id,acao:"Ver e cobrar resposta"})});
   state.ordens.filter(o=>o.status==="aguardando_peca").forEach(o=>
-    atencao.push({peso:2,titulo:`Aguardando peça — OS #${o.numero}`,sub:`${cliente(o.clienteId)?.nome} · ${o.pecaNota||"peça pendente"}`,
+    atencao.push({peso:2,titulo:`Aguardando peça — OS-${o.numero}`,sub:`${cliente(o.clienteId)?.nome} · ${o.pecaNota||"peça pendente"}`,
       href:"# /os/"+o.id,acao:"Abrir OS"}));
   dividas.filter(o=>o.vencimento&&o.vencimento<h).forEach(o=>
-    atencao.push({peso:0,titulo:`Pagamento atrasado há ${diasEntre(o.vencimento,h)} dias — OS #${o.numero}`,
+    atencao.push({peso:0,urgente:true,titulo:`Pagamento atrasado há ${diasEntre(o.vencimento,h)} dias — OS-${o.numero}`,
       sub:`${cliente(o.clienteId)?.nome} · saldo ${brl(saldoOs(o))}`,href:"# /financeiro",acao:"Cobrar"}));
   state.ordens.filter(o=>o.status==="aberta").forEach(o=>
-    atencao.push({peso:3,titulo:`OS #${o.numero} aprovada, falta agendar`,sub:cliente(o.clienteId)?.nome||"",
+    atencao.push({peso:3,titulo:`OS-${o.numero} aprovada, falta agendar`,sub:cliente(o.clienteId)?.nome||"",
       href:"# /os/"+o.id,acao:"Agendar"}));
   atencao.sort((a,b)=>a.peso-b.peso);
   const proximas=state.ordens.filter(o=>o.agendamento&&o.agendamento.data>=h&&["agendada","em_execucao"].includes(o.status))
@@ -327,18 +390,18 @@ function screenHoje(){
     <p class="sub">${esc(dataLonga().replace(/^./,c=>c.toUpperCase()))} · o que trava dinheiro primeiro.</p></div>
     <div class="spacer"></div><a class="btn ghost" href="#/agenda">Ver agenda</a></div>
   <section class="metrics" aria-label="Resumo">
-    <div class="metric"><div class="label">Visitas hoje</div><div class="value">${visitasHoje.length}</div>
-      <div class="note">${visitasHoje.filter(o=>o.status==="em_execucao").length} em execução agora</div></div>
-    <div class="metric"><div class="label">Orçamentos aguardando</div><div class="value">${aguardando.length}</div>
-      <div class="note">${brl(aguardando.reduce((s,o)=>s+totalOrc(o),0))} em proposta, ainda não é venda</div></div>
-    <div class="metric"><div class="label">A receber (dívida real)</div><div class="value">${brl(totalDivida)}</div>
-      <div class="note">${dividas.length} cliente${dividas.length===1?"":"s"} com saldo vencido/concluído</div></div>
-    <div class="metric"><div class="label">A executar</div><div class="value">${aExecutar.length}</div>
-      <div class="note">${retornos.length} retorno${retornos.length===1?"":"s"} de garantia agendado${retornos.length===1?"":"s"}</div></div>
+    <a class="metric" href="#/agenda"><div class="label">Visitas hoje</div><div class="value">${visitasHoje.length}</div>
+      <div class="note">${visitasHoje.filter(o=>o.status==="em_execucao").length} em execução agora</div></a>
+    <a class="metric" href="#/orcamentos"><div class="label">Orçamentos aguardando</div><div class="value">${aguardando.length}</div>
+      <div class="note">${brl(aguardando.reduce((s,o)=>s+totalOrc(o),0))} em proposta, ainda não é venda</div></a>
+    <a class="metric" href="#/financeiro"><div class="label">A receber (dívida real)</div><div class="value">${brl(totalDivida)}</div>
+      <div class="note">${dividas.length} cliente${dividas.length===1?"":"s"} com saldo vencido/concluído</div></a>
+    <a class="metric" href="#/ordens"><div class="label">A executar</div><div class="value">${aExecutar.length}</div>
+      <div class="note">${retornos.length} retorno${retornos.length===1?"":"s"} de garantia agendado${retornos.length===1?"":"s"}</div></a>
   </section>
   <div class="grid-2">
     <section class="card attention"><div class="card-head"><h2>Precisa da sua atenção</h2></div>
-      ${atencao.length?atencao.map(a=>`<div class="att-item"><div class="att-main">
+      ${atencao.length?atencao.map(a=>`<div class="att-item ${a.urgente?"urgent":""}"><div class="att-main">
         <div class="cell-main">${esc(a.titulo)}</div><div class="cell-sub">${esc(a.sub)}</div></div>
         <a class="btn sm soft" href="${a.href.replace("# /","#/")}">${esc(a.acao)}</a></div>`).join("")
         :`<div class="empty">Nada travado. Crie um orçamento novo pra manter a agenda cheia.
@@ -349,21 +412,21 @@ function screenHoje(){
       ${proximas.length?proximas.map(o=>`<div class="att-item">
         <span class="time-chip">${o.agendamento.data===h?"Hoje":fmtDataCurta(o.agendamento.data)} · ${esc(o.agendamento.janela)}</span>
         <div class="att-main"><a class="cell-main" href="#/os/${o.id}">${esc(cliente(o.clienteId)?.nome||"")}</a>
-        <div class="cell-sub">${esc(o.servico)} · OS #${o.numero} · ${esc(o.agendamento.tecnico)}</div></div>
+        <div class="cell-sub">${esc(o.servico)} · OS-${o.numero} · ${esc(o.agendamento.tecnico)}</div></div>
         ${chip(STATUS_OS,o.status)}</div>`).join("")
         :`<div class="empty">Nenhuma visita agendada.</div>`}
     </section>
   </div>
   <div class="grid-2">
     <section class="card"><div class="card-head"><h2>Visitas por dia</h2><span class="faint small">últimos 7 dias</span></div>
-      <div class="bars">${semana.map(s=>`<div class="bar-col"><span class="bar-val">${s.n}</span>
-        <div class="bar ${s.hoje?"today":""}" style="height:${Math.max(4,s.n/maxBar*104)}px"></div></div>`).join("")}</div>
+      <div class="bars" role="img" aria-label="Visitas por dia: ${semana.map(s=>s.dia+" "+s.n).join(", ")}">${semana.map(s=>`<div class="bar-col"><span class="bar-val">${s.n}</span>
+        <div class="bar ${s.hoje?"today":""}" style="height:${s.n?Math.max(8,s.n/maxBar*104):2}px"></div></div>`).join("")}</div>
       <div class="bar-labels">${semana.map(s=>`<span>${s.hoje?"Hoje":esc(s.dia)}</span>`).join("")}</div>
     </section>
     <section class="card"><div class="card-head"><h2>Ordens por status</h2></div>
       <div class="status-lines">${porStatus.map(x=>`<div class="status-line">
         <span>${esc(STATUS_OS[x.st][0])}</span>
-        <span class="status-track"><span class="status-fill" style="display:block;width:${x.n/maxSt*100}%"></span></span>
+        <span class="status-track"><span class="status-fill st-${x.st}" style="display:block;width:${x.n/maxSt*100}%"></span></span>
         <b>${x.n}</b></div>`).join("")||`<div class="empty">Nenhuma ordem ainda.</div>`}</div>
     </section>
   </div>`,"hoje");
@@ -373,29 +436,29 @@ function screenHoje(){
 let filtroOrc="todos",filtroOs="todos";
 function linhaOrc(o){
   const c=cliente(o.clienteId),e=equip(o.equipamentoId);
-  const quando=o.status==="aprovado"?"Aprovado":o.enviadoEm?`Enviado ${fmtData(o.enviadoEm)}`:"Não enviado";
+  const quando=orcExpirado(o)?`Expirou ${fmtData(expiraEm(o))}`:o.status==="aprovado"?"Aprovado":o.enviadoEm?`Enviado ${fmtData(o.enviadoEm)}`:"Não enviado";
   return `<a class="list-row cols-orc" href="#/orcamento/${o.id}">
-    <span class="cell-id">#${o.numero}</span>
+    <span class="cell-id">ORC-${o.numero}</span>
     <span class="cell-main-wrap"><span class="cell-main">${esc(c?.nome||"Cliente removido")}</span>
       <span class="cell-sub" style="display:block">${esc(o.servico)}${e?" · "+esc(e.descricao):""}</span></span>
     <span class="cell-when hide-mid"><span class="cell-sub">${esc(quando)} · v${o.versao}</span></span>
-    <span class="cell-status">${chip(STATUS_ORC,o.status)}</span>
+    <span class="cell-status">${chipOrc(o)}</span>
     <span class="cell-value price">${brl(totalOrc(o))}</span></a>`;
 }
 function screenOrcamentos(){
   const lista=[...state.orcamentos].sort((a,b)=>b.numero-a.numero)
-    .filter(o=>filtroOrc==="todos"||o.status===filtroOrc
-      ||(filtroOrc==="enviado"&&o.status==="visualizado"));
-  const cont=st=>state.orcamentos.filter(o=>o.status===st).length;
+    .filter(o=>filtroOrc==="todos"||statusOrc(o)===filtroOrc
+      ||(filtroOrc==="enviado"&&aguardandoOrc(o)));
+  const cont=st=>state.orcamentos.filter(o=>statusOrc(o)===st).length;
   return shell(`
   <div class="page-head"><div><h1>Orçamentos</h1>
     <p class="sub">Proposta enviada não é venda. Só vira ordem de serviço depois que o cliente aprova.</p></div>
     <div class="spacer"></div><a class="btn" href="#/novo-orcamento">+ Novo orçamento</a></div>
   <div class="filters" role="group" aria-label="Filtrar por status">
     ${[["todos","Todos",state.orcamentos.length],["rascunho","Rascunhos",cont("rascunho")],
-       ["enviado","Aguardando",cont("enviado")+cont("visualizado")],["aprovado","Aprovados",cont("aprovado")],
-       ["alteracao","Alteração pedida",cont("alteracao")],["recusado","Recusados",cont("recusado")]]
-      .map(([v,l,n])=>`<button class="filter ${filtroOrc===v?"active":""}" data-filtro-orc="${v}">${l} <span class="count">${n}</span></button>`).join("")}
+       ["enviado","Aguardando",state.orcamentos.filter(aguardandoOrc).length],["aprovado","Aprovados",cont("aprovado")],
+       ["alteracao","Alteração pedida",cont("alteracao")],["expirado","Expirados",cont("expirado")],["recusado","Recusados",cont("recusado")]]
+      .map(([v,l,n])=>`<button class="filter ${filtroOrc===v?"active":""}" aria-pressed="${filtroOrc===v}" data-filtro-orc="${v}">${l} <span class="count">${n}</span></button>`).join("")}
   </div>
   <section class="card"><div class="list">
     <div class="list-head cols-orc"><span>Nº</span><span>Cliente / serviço</span><span class="hide-mid">Envio</span><span>Status</span><span class="cell-right">Valor</span></div>
@@ -412,6 +475,8 @@ function screenNovoOrcamento(prefill={}){
   let draft={};
   try{draft=JSON.parse(localStorage.getItem(DRAFT_KEY)||"{}")}catch(e){}
   const d={...draft,...prefill};
+  if(d.clienteId&&!d.nome){const c0=cliente(d.clienteId);
+    if(c0){d.nome=c0.nome;d.fone=fmtFone(c0.fone);d.endereco=c0.endereco||""}}
   const itens=d.itens?.length?d.itens:[{desc:"",qtd:1,valor:""}];
   return shell(`
   <div class="page-head"><div><h1>Novo orçamento</h1>
@@ -450,6 +515,7 @@ function screenNovoOrcamento(prefill={}){
     </div>
     <div><button type="button" class="btn ghost sm" id="add-item">+ Adicionar item</button></div>
     <span class="error" id="e-itens" hidden></span>
+    <span class="error" id="e-desconto" hidden></span>
     <div class="grid-3">
       <div class="field"><label for="f-desconto">Desconto (R$)</label>
         <input id="f-desconto" inputmode="decimal" value="${esc(d.desconto||"")}" placeholder="0,00"></div>
@@ -522,20 +588,35 @@ function ligarNovoOrcamento(){
       confirmarLabel:"Descartar",perigo:true});
     if(ok){localStorage.removeItem(DRAFT_KEY);render();toast("Rascunho descartado.")}
   };
-  form.addEventListener("submit",e=>{
+  form.addEventListener("submit",async e=>{
     e.preventDefault();
-    const erro=(id,msg)=>{const el=$(id);el.textContent=msg;el.hidden=!msg;return !msg};
+    const erro=(id,msg,campoId)=>{const el=$(id);el.textContent=msg;el.hidden=!msg;
+      if(campoId){const f=$(campoId);f.setAttribute("aria-invalid",msg?"true":"false");
+        f.setAttribute("aria-describedby",id.slice(1))}return !msg};
     const clienteIdSel=$("#f-cliente").value;
     const nome=$("#f-nome").value.trim(),fone=soDigitos($("#f-fone").value);
     let ok=true;
-    ok=erro("#e-nome",!clienteIdSel&&!nome?"Informe o nome do cliente.":"")&&ok;
-    ok=erro("#e-fone",fone.length<10||fone.length>11?"WhatsApp inválido: use DDD + número (10 ou 11 dígitos).":"")&&ok;
+    ok=erro("#e-nome",!clienteIdSel&&!nome?"Informe o nome do cliente.":"","#f-nome")&&ok;
+    ok=erro("#e-fone",fone.length<10||fone.length>11?"WhatsApp inválido: use DDD + número (10 ou 11 dígitos)."
+      :(!clienteIdSel&&state.clientes.some(c=>soDigitos(c.fone)===fone)
+        ?"Já existe cliente com esse WhatsApp — selecione ele acima pra não duplicar.":""),"#f-fone")&&ok;
     const itensRaw=lerItensForm();
     const itens=itensRaw.filter(i=>i.desc||i.valor).map(i=>({...i,valorCent:parseMoney(i.valor)}));
     const itemInvalido=itens.some(i=>!i.desc||i.valorCent===null);
     ok=erro("#e-itens",!itens.length?"Adicione pelo menos 1 item com descrição e valor."
       :itemInvalido?"Confira os itens: descrição obrigatória e valor válido (ex.: 289,90).":"")&&ok;
-    if(!ok){$(".error:not([hidden])")?.scrollIntoView({behavior:"smooth",block:"center"});return}
+    const somaItens=itens.reduce((x,i)=>x+i.qtd*(i.valorCent||0),0);
+    const descontoCent=parseMoney($("#f-desconto").value)??0;
+    ok=erro("#e-desconto",descontoCent>somaItens
+      ?`Desconto (${brl(descontoCent)}) maior que a soma dos itens (${brl(somaItens)}). Corrija — não vira zero escondido.`:"","#f-desconto")&&ok;
+    if(!ok){$(".error:not([hidden])")?.scrollIntoView({behavior:"smooth",block:"center"});
+      $(".error:not([hidden])")?.previousElementSibling?.focus?.();return}
+    if(clienteIdSel){const c0=cliente(clienteIdSel);const endNovo=$("#f-endereco").value.trim();
+      if(c0&&(soDigitos(c0.fone)!==fone||(endNovo&&endNovo!==(c0.endereco||"")))){
+        const conf=await confirmar({titulo:"Atualizar cadastro do cliente?",
+          texto:`Telefone/endereço digitados são diferentes dos salvos pra ${c0.nome}. Salvar por cima do cadastro?`,
+          confirmarLabel:"Atualizar cadastro"});
+        if(!conf)return;}}
     let cli=clienteIdSel?cliente(clienteIdSel):null;
     if(!cli){cli={id:uid("cli"),nome,fone,endereco:$("#f-endereco").value.trim()};state.clientes.push(cli)}
     else{cli.fone=fone;if($("#f-endereco").value.trim())cli.endereco=$("#f-endereco").value.trim()}
@@ -545,14 +626,16 @@ function ligarNovoOrcamento(){
     const orc={id:uid("orc"),numero:state.seqOrc++,clienteId:cli.id,equipamentoId:eq?.id||null,
       servico:$("#f-servico").value,descricao:$("#f-descricao").value.trim(),
       itens:itens.map(({desc,qtd,valorCent})=>({desc,qtd,valorCent})),
-      descontoCent:parseMoney($("#f-desconto").value)??0,status:"rascunho",token:token(),versao:1,
+      descontoCent,status:"rascunho",token:token(),versao:1,
       validadeDias:Math.min(90,Math.max(1,parseInt($("#f-validade").value,10)||7)),
       garantiaDias:Math.max(0,parseInt($("#f-garantia").value,10)||0),
       criadoEm:hojeISO(),enviadoEm:null,historico:[{data:hojeISO(),texto:"Orçamento criado (rascunho)"}]};
+    orc.versoes=[{versao:1,itens:JSON.parse(JSON.stringify(orc.itens)),descontoCent:orc.descontoCent,
+      totalCent:totalOrc(orc),criadoEm:hojeISO()}];
     state.orcamentos.push(orc);save();
     localStorage.removeItem(DRAFT_KEY);
     location.hash="#/orcamento/"+orc.id;
-    toast(`Orçamento #${orc.numero} criado. Envie o link pro cliente aprovar.`);
+    toast(`Orçamento ORC-${orc.numero} criado como rascunho. Marque como enviado quando mandar pro cliente.`);
   });
 }
 const linkPublico=o=>location.origin+location.pathname+"#/o/"+o.token;
@@ -572,14 +655,15 @@ function screenOrcamento(id){
     <p>Ele pode ter sido removido.</p><a class="btn" href="#/orcamentos">Voltar aos orçamentos</a></div>`,"orcamentos");
   const c=cliente(o.clienteId),e=equip(o.equipamentoId);
   const ordem=state.ordens.find(x=>x.orcamentoId===o.id);
-  const expira=o.enviadoEm?addDias(o.enviadoEm,o.validadeDias):null;
-  const msgWa=`Olá, ${c?.nome||""}! Aqui é da ${state.config.empresa}. Segue o orçamento #${o.numero} (${o.servico}) no valor de ${brl(totalOrc(o))}. Você aprova ou pede alteração por este link, sem instalar nada: ${linkPublico(o)}`;
+  const expira=expiraEm(o);
+  const msgWa=`Olá, ${c?.nome||""}! Aqui é da ${state.config.empresa}. Segue o orçamento ORC-${o.numero} (${o.servico}) no valor de ${brl(totalOrc(o))}. Você aprova ou pede alteração por este link, sem instalar nada: ${linkPublico(o)}`;
   return shell(`
-  <div class="page-head"><div><h1>Orçamento #${o.numero}</h1>
+  <div class="page-head"><div><h1>Orçamento ORC-${o.numero}</h1>
     <p class="sub">${esc(c?.nome||"")} · ${esc(o.servico)} · versão ${o.versao}</p></div>
-    <div class="spacer"></div>${chip(STATUS_ORC,o.status)}</div>
+    <div class="spacer"></div>${chipOrc(o)}</div>
   ${o.status==="alteracao"&&o.alteracaoTexto?`<div class="notice warn"><b>Cliente pediu alteração:</b> “${esc(o.alteracaoTexto)}”
     Edite os itens abaixo pra gerar a versão ${o.versao+1} e reenvie o link.</div>`:""}
+  ${orcExpirado(o)?`<div class="notice warn"><b>Proposta expirada em ${fmtData(expira)}.</b> O cliente não consegue mais aprovar por este link. Edite (nova versão) ou marque como enviado de novo pra reabrir a validade.</div>`:""}
   ${o.status==="recusado"?`<div class="notice info">Cliente recusou${o.recusaMotivo?`: “${esc(o.recusaMotivo)}”`:""}. Você pode revisar e reenviar como nova versão.</div>`:""}
   <div class="grid-2">
     <section class="card stack"><h2>Proposta</h2>
@@ -594,17 +678,31 @@ function screenOrcamento(id){
     </section>
     <section class="card stack"><h2>Enviar pro cliente aprovar</h2>
       <p class="muted small">O cliente abre só esta proposta, sem conta e sem ver o resto da empresa. Aprovar cria a ordem de serviço; recusar não cancela nada.</p>
+      <div class="notice info"><b>Simulação neste aparelho:</b> ainda não há login nem banco de dados, então este link só abre neste navegador/aparelho. Em outro celular ele aparece como inválido. O link externo real entra com o backend — não prometa o contrário pro cliente.</div>
       <div class="link-box"><input id="link-publico" readonly value="${esc(linkPublico(o))}" aria-label="Link de aprovação">
         <button class="btn ghost" id="copiar-link">Copiar link</button></div>
       <div class="row">
         <a class="btn" id="enviar-wa" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgWa))}">Enviar no WhatsApp do cliente</a>
-        <a class="btn ghost" href="#/o/${o.token}" target="_blank" rel="noopener">Prévia do cliente</a>
+        <a class="btn ghost" href="#/o/${o.token}?preview=1" target="_blank" rel="noopener">Prévia do cliente (só leitura)</a>
       </div>
-      ${ordem?`<div class="notice ok">Aprovado — virou a <a href="#/os/${ordem.id}">OS #${ordem.numero}</a> (${esc(STATUS_OS[ordem.status][0])}).</div>`:""}
+      <div class="row">
+        ${["rascunho","alteracao","recusado"].includes(o.status)||orcExpirado(o)
+          ?`<button class="btn soft" id="marcar-enviado">Marcar como enviado</button>`:""}
+        <button class="btn ghost" id="revogar-link">Revogar link (gera novo)</button>
+      </div>
+      <p class="faint small">Copiar o link ou abrir o WhatsApp não marca como enviado — quem confirma o envio é você, no botão acima. Rascunho não pode ser aprovado pelo cliente.</p>
+      ${ordem?`<div class="notice ok">Aprovado — virou a <a href="#/os/${ordem.id}">OS-${ordem.numero}</a> (${esc(STATUS_OS[ordem.status][0])}).</div>`:""}
       ${["rascunho","enviado","visualizado","alteracao","recusado"].includes(o.status)
         ?`<div class="row"><button class="btn soft" id="editar-orc">Editar itens (nova versão)</button></div>`:""}
     </section>
   </div>
+  <section class="card"><div class="card-head"><h2>Versões da proposta</h2></div>
+    <div class="list">${(o.versoes||[]).slice().reverse().map(v=>`<div class="att-item">
+      <div class="att-main"><div class="cell-main">Versão ${v.versao}${v.versao===o.versao?" (atual)":""}</div>
+      <div class="cell-sub">${v.itens.map(i=>`${i.qtd}× ${esc(i.desc)}`).join(" · ")}${v.descontoCent?` · desconto ${brl(v.descontoCent)}`:""} · ${fmtData(v.criadoEm)}</div></div>
+      <span class="price">${brl(v.totalCent)}</span></div>`).join("")}</div>
+    <p class="faint small">Versão anterior fica guardada como foi enviada — editar não apaga o que o cliente viu.</p>
+  </section>
   <section class="card"><div class="card-head"><h2>Histórico</h2></div>
     <div class="timeline">${o.historico.map(h=>`<div class="tl-item"><span class="tl-dot"></span>
       <div><div>${esc(h.texto)}</div><div class="faint small">${fmtData(h.data)}</div></div></div>`).join("")}</div>
@@ -614,21 +712,34 @@ function ligarOrcamento(id){
   const o=orcById(id);if(!o)return;
   $("#copiar-link")?.addEventListener("click",async()=>{
     const input=$("#link-publico");
-    try{await navigator.clipboard.writeText(input.value);toast("Link copiado.")}
-    catch(e){input.select();document.execCommand("copy");toast("Link copiado.")}
-    if(o.status==="rascunho"){o.status="enviado";o.enviadoEm=hojeISO();
-      registrar(o,"Link copiado pra enviar ao cliente");save();render()}
+    try{await navigator.clipboard.writeText(input.value)}
+    catch(e){input.select();document.execCommand("copy")}
+    toast(o.status==="rascunho"?"Link copiado. Ainda é rascunho: marque como enviado depois de mandar."
+      :"Link copiado.");
   });
   $("#enviar-wa")?.addEventListener("click",()=>{
-    if(["rascunho","alteracao","recusado"].includes(o.status)){
-      o.status="enviado";o.enviadoEm=hojeISO();o.alteracaoTexto=null;
-      registrar(o,"Enviado ao cliente no WhatsApp");save();
-      setTimeout(render,300);
-    }else if(o.status==="enviado"){registrar(o,"Reenviado ao cliente no WhatsApp");save()}
+    toast("WhatsApp aberto com a mensagem pronta. Depois de enviar lá, volte e toque em “Marcar como enviado”.");
+  });
+  $("#marcar-enviado")?.addEventListener("click",async()=>{
+    const ok=await confirmar({titulo:"Marcar como enviado?",
+      texto:"Confirme só se você realmente mandou a proposta pro cliente. A validade passa a contar de hoje e o cliente poderá aprovar.",
+      confirmarLabel:"Sim, enviei"});
+    if(!ok)return;
+    o.status="enviado";o.enviadoEm=hojeISO();o.alteracaoTexto=null;o.recusaMotivo=null;
+    registrar(o,"Marcado como enviado ao cliente");save();render();
+    toast("Proposta marcada como enviada. Cliente já pode aprovar.");
+  });
+  $("#revogar-link")?.addEventListener("click",async()=>{
+    const ok=await confirmar({titulo:"Revogar este link?",
+      texto:"O link atual para de funcionar e um novo é gerado. Quem tinha o antigo não abre mais a proposta.",
+      confirmarLabel:"Revogar e gerar novo",perigo:true});
+    if(!ok)return;
+    o.token=token();registrar(o,"Link revogado e novo link gerado");save();render();
+    toast("Link novo gerado. O antigo não funciona mais.");
   });
   $("#editar-orc")?.addEventListener("click",()=>{
     const box=abrirModal(`<h2>Editar itens — versão ${o.versao+1}</h2>
-      <p class="muted small">A versão anterior fica no histórico. O link do cliente passa a mostrar a nova versão.</p>
+      <p class="muted small">A versão anterior fica guardada do jeito que foi. Salvar gera link novo e volta pra rascunho: marque como enviado de novo.</p>
       <div id="edit-itens" class="stack">${o.itens.map((it,i)=>itemRow({desc:it.desc,qtd:it.qtd,
         valor:(it.valorCent/100).toFixed(2).replace(".",",")},i)).join("")}</div>
       <button class="btn ghost sm" id="edit-add">+ Adicionar item</button>
@@ -651,32 +762,37 @@ function ligarOrcamento(id){
         .filter(i=>i.desc||i.valorCent!==null);
       if(!itens.length||itens.some(i=>!i.desc||i.valorCent===null)){
         const e=$("#edit-erro",box);e.textContent="Confira descrição e valor de cada item.";e.hidden=false;return}
-      o.itens=itens;o.versao++;o.status="rascunho";o.enviadoEm=null;o.alteracaoTexto=null;
-      registrar(o,`Itens editados — versão ${o.versao} (aguardando reenvio)`);
+      o.versoes=o.versoes||[];
+      o.itens=itens;o.versao++;o.status="rascunho";o.enviadoEm=null;o.alteracaoTexto=null;o.token=token();
+      o.versoes.push({versao:o.versao,itens:JSON.parse(JSON.stringify(itens)),descontoCent:o.descontoCent,
+        totalCent:totalOrc(o),criadoEm:hojeISO()});
+      registrar(o,`Itens editados — versão ${o.versao} (aguardando reenvio, link novo)`);
       save();fecharModal();render();toast(`Versão ${o.versao} salva. Reenvie o link pro cliente.`);
     };
   });
 }
 
 /* Página pública: isolada, só esta proposta, sem menu/busca/dados da empresa */
-function screenPublica(tokenUrl){
+function screenPublica(tokenUrl,preview=false){
   const o=state.orcamentos.find(x=>x.token===tokenUrl);
   const cfg=state.config;
   if(!o)return `<div class="public-wrap"><div class="public-col">
     <section class="card stack" style="text-align:center;align-items:center">
       <h1>Link inválido ou expirado</h1>
-      <p class="muted">Peça um link novo pra empresa pelo WhatsApp.</p></section></div></div>`;
+      <p class="muted">Peça um link novo pra empresa pelo WhatsApp. Nesta fase de demonstração, o link só funciona no aparelho onde a proposta foi criada.</p></section></div></div>`;
   const c=cliente(o.clienteId),e=equip(o.equipamentoId);
-  const expira=o.enviadoEm?addDias(o.enviadoEm,o.validadeDias):null;
-  const expirado=expira&&expira<hojeISO()&&["enviado","visualizado"].includes(o.status);
+  const expira=expiraEm(o);
+  const expirado=orcExpirado(o);
   const decidido=["aprovado","recusado","alteracao"].includes(o.status);
+  const podeResponder=!preview&&aguardandoOrc(o);
   return `<div class="public-wrap"><div class="public-col">
     <div class="public-brand"><div class="logo-mark">${icons.floco}</div>
-      <div><b>${esc(cfg.empresa)}</b><div class="faint small">Climatização · ${esc(cfg.cidade)}</div></div></div>
+      <div><b>${esc(cfg.empresa)}</b><div class="faint small">${esc(cfg.cidade)}</div></div></div>
+    ${preview?`<div class="notice info"><b>Prévia do dono — só leitura.</b> Nada aqui altera a proposta e o cliente não vê esta faixa.</div>`:""}
     <section class="card stack">
-      <div><h1>Orçamento #${o.numero}</h1>
+      <div><h1>Orçamento ORC-${o.numero}</h1>
       <p class="muted">Olá, ${esc(c?.nome||"")}. Confira a proposta e responda aqui mesmo, sem instalar nada.</p></div>
-      ${chip(STATUS_ORC,expirado?"expirado":o.status)}
+      ${chipOrc(o)}
       <div class="kv">
         <div><div class="k">Serviço</div><div class="v">${esc(o.servico)}</div></div>
         <div><div class="k">Equipamento</div><div class="v">${e?esc(e.descricao):"—"}</div></div>
@@ -685,34 +801,38 @@ function screenPublica(tokenUrl){
       </div>
       ${o.descricao?`<p class="muted">${esc(o.descricao)}</p>`:""}
       ${itensHtml(o)}
-      <p class="faint small">${expira?`Proposta válida até ${fmtData(expira)}.`:""} Pagamento combinado com a empresa${cfg.pix?` · Pix: ${esc(cfg.pix)}`:""}.</p>
+      <p class="faint small">${expira?`Proposta válida até ${fmtData(expira)}.`:""} Pagamento combinado com a empresa${o.status==="aprovado"&&cfg.pix?` · Pix: ${esc(cfg.pix)}`:""}.</p>
+      ${cfg.whatsEmpresa?`<div class="row"><a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(waLink(cfg.whatsEmpresa,`Olá! Sobre o orçamento ORC-${o.numero}…`))}">Falar com a empresa no WhatsApp</a></div>`:""}
     </section>
     ${decidido?`<div class="notice ${o.status==="aprovado"?"ok":"info"}">
       ${o.status==="aprovado"?"Você aprovou este orçamento. A empresa vai agendar a visita e te chamar no WhatsApp."
         :o.status==="recusado"?"Você recusou este orçamento. Se mudar de ideia, chame a empresa no WhatsApp."
         :"Você pediu uma alteração. A empresa vai ajustar e te mandar a nova versão."}</div>`
       :expirado?`<div class="notice warn">Esta proposta expirou. Peça uma atualizada pra empresa no WhatsApp.</div>`
+      :o.status==="rascunho"?`<div class="notice info">Esta proposta ainda não foi enviada oficialmente pela empresa, então não dá pra aprovar por aqui. Aguarde o envio.</div>`
+      :preview?`<p class="faint small" style="text-align:center">Na tela do cliente, aqui aparecem Aprovar, Pedir alteração e Recusar.</p>`
       :`<p class="faint small" style="text-align:center">Ao aprovar, você confirma o serviço e o valor acima. Nada é cobrado agora.</p>`}
   </div></div>
-  ${!decidido&&!expirado?`<div class="public-cta">
+  ${podeResponder?`<div class="public-cta">
     <button class="btn danger" id="pub-recusar">Recusar</button>
     <button class="btn ghost" id="pub-alterar">Pedir alteração</button>
     <button class="btn" id="pub-aprovar">Aprovar ${brl(totalOrc(o))}</button>
   </div>`:""}`;
 }
-function ligarPublica(tokenUrl){
-  const o=state.orcamentos.find(x=>x.token===tokenUrl);if(!o)return;
-  if(o.status==="enviado"){o.status="visualizado";registrar(o,"Cliente visualizou a proposta");save()}
+function ligarPublica(tokenUrl,preview=false){
+  const o=state.orcamentos.find(x=>x.token===tokenUrl);if(!o||preview)return;
+  if(o.status==="enviado"&&!orcExpirado(o)){o.status="visualizado";registrar(o,"Cliente visualizou a proposta");save()}
+  const aindaPode=()=>{if(!aguardandoOrc(o)){toast(orcExpirado(o)?"Esta proposta expirou.":"Esta proposta não está aguardando resposta.");render();return false}return true};
   $("#pub-aprovar")?.addEventListener("click",async()=>{
     const ok=await confirmar({titulo:`Aprovar ${brl(totalOrc(o))}?`,
       texto:"A empresa recebe sua aprovação e te chama no WhatsApp pra agendar. Nada é cobrado agora.",
       confirmarLabel:"Sim, aprovar"});
-    if(!ok)return;
-    if(o.status==="aprovado"){render();return}
+    if(!ok||!aindaPode())return;
     o.status="aprovado";registrar(o,"Aprovado pelo cliente no link");
     if(!state.ordens.some(x=>x.orcamentoId===o.id)){
       state.ordens.push({id:uid("os"),numero:state.seqOs++,orcamentoId:o.id,clienteId:o.clienteId,
         equipamentoId:o.equipamentoId,servico:o.servico,valorCent:totalOrc(o),status:"aberta",
+        itensSnapshot:JSON.parse(JSON.stringify(o.itens)),descontoSnapshotCent:o.descontoCent,retornoGarantia:false,execucoesAnteriores:[],
         agendamento:null,pagamentos:[],vencimento:null,garantiaDias:o.garantiaDias,
         execucao:{checklist:{},fotoAntes:null,fotoDepois:null,assinatura:null,clienteAusente:false,ausenteMotivo:"",observacoes:""},
         concluidaEm:null,historico:[{data:hojeISO(),texto:"OS aberta a partir do orçamento aprovado pelo cliente"}]});
@@ -724,7 +844,7 @@ function ligarPublica(tokenUrl){
       texto:"Você pode contar o motivo (opcional). Isso não cancela nenhum serviço já feito.",
       confirmarLabel:"Recusar",perigo:true,
       campo:{label:"Motivo (opcional)",tipo:"textarea",placeholder:"Ex.: achei caro, vou esperar o verão…"}});
-    if(motivo===null)return;
+    if(motivo===null||!aindaPode())return;
     o.status="recusado";o.recusaMotivo=motivo||null;
     registrar(o,"Recusado pelo cliente"+(motivo?`: ${motivo}`:""));
     save();render();toast("Resposta registrada.");
@@ -735,7 +855,7 @@ function ligarPublica(tokenUrl){
       campo:{label:"Descreva a alteração",tipo:"textarea",obrigatorio:true,
         placeholder:"Ex.: pode tirar o deslocamento? Consigo pagar metade agora…",
         erro:"Escreva o que quer alterar pra empresa entender."}});
-    if(!texto)return;
+    if(!texto||!aindaPode())return;
     o.status="alteracao";o.alteracaoTexto=texto;
     registrar(o,`Cliente pediu alteração: ${texto}`);
     save();render();toast("Pedido enviado pra empresa.");
@@ -748,7 +868,7 @@ function linhaOs(os){
   const quando=os.agendamento?`${fmtDataCurta(os.agendamento.data)} · ${os.agendamento.janela} · ${os.agendamento.tecnico}`
     :"Falta agendar";
   return `<a class="list-row cols-os" href="#/os/${os.id}">
-    <span class="cell-id">#${os.numero}</span>
+    <span class="cell-id">OS-${os.numero}</span>
     <span class="cell-main-wrap"><span class="cell-main">${esc(c?.nome||"Cliente removido")}</span>
       <span class="cell-sub" style="display:block">${esc(os.servico)}${e?" · "+esc(e.descricao):""}</span></span>
     <span class="cell-when hide-mid"><span class="cell-sub">${esc(quando)}</span></span>
@@ -767,7 +887,7 @@ function screenOrdens(){
        ["agendada","Agendadas",cont("agendada")],["em_execucao","Em execução",cont("em_execucao")],
        ["aguardando_peca","Aguardando peça",cont("aguardando_peca")],
        ["concluida","Concluídas",cont("concluida")],["cancelada","Canceladas",cont("cancelada")]]
-      .map(([v,l,n])=>`<button class="filter ${filtroOs===v?"active":""}" data-filtro-os="${v}">${l} <span class="count">${n}</span></button>`).join("")}
+      .map(([v,l,n])=>`<button class="filter ${filtroOs===v?"active":""}" aria-pressed="${filtroOs===v}" data-filtro-os="${v}">${l} <span class="count">${n}</span></button>`).join("")}
   </div>
   <section class="card"><div class="list">
     <div class="list-head cols-os"><span>Nº</span><span>Cliente / serviço</span><span class="hide-mid">Quando</span><span>Status</span><span class="cell-right">Valor</span></div>
@@ -776,7 +896,7 @@ function screenOrdens(){
 }
 function cabecalhoOs(os){
   const c=cliente(os.clienteId);
-  return `<div class="page-head"><div><h1>OS #${os.numero} · ${esc(c?.nome||"")}</h1>
+  return `<div class="page-head"><div><h1>OS-${os.numero} · ${esc(c?.nome||"")}</h1>
     <p class="sub">${esc(os.servico)} · ${brl(os.valorCent)}${saldoOs(os)>0&&os.status!=="cancelada"?` · saldo ${brl(saldoOs(os))}`:""}</p></div>
     <div class="spacer"></div>${chip(STATUS_OS,os.status)}</div>`;
 }
@@ -786,7 +906,7 @@ function screenOs(id){
     <a class="btn" href="#/ordens">Voltar às ordens</a></div>`,"ordens");
   const c=cliente(os.clienteId),e=equip(os.equipamentoId),orc=orcById(os.orcamentoId);
   const cfg=state.config;
-  const msgCobrar=`Olá, ${c?.nome||""}! Passando sobre a OS #${os.numero} (${os.servico}): saldo de ${brl(saldoOs(os))}${cfg.pix?`. Pix: ${cfg.pix}`:""}. Qualquer dúvida me chama aqui.`;
+  const msgCobrar=`Olá, ${c?.nome||""}! Passando sobre a OS-${os.numero} (${os.servico}): saldo de ${brl(saldoOs(os))}${cfg.pix?`. Pix: ${cfg.pix}`:""}. Qualquer dúvida me chama aqui.`;
   return shell(`
   ${cabecalhoOs(os)}
   <div class="grid-2">
@@ -796,15 +916,16 @@ function screenOs(id){
           <span class="faint small">${esc(fmtFone(c?.fone))}</span></div></div>
         <div><div class="k">Endereço</div><div class="v">${esc(c?.endereco||"—")}</div></div>
         <div><div class="k">Equipamento</div><div class="v">${e?`<a href="#/equipamento/${e.id}">${esc(e.descricao)}</a>`:"—"}</div></div>
-        <div><div class="k">Origem</div><div class="v">${orc?`<a href="#/orcamento/${orc.id}">Orçamento #${orc.numero}</a> aprovado`:"Manual"}</div></div>
+        <div><div class="k">Origem</div><div class="v">${orc?`<a href="#/orcamento/${orc.id}">Orçamento ORC-${orc.numero}</a> aprovado`:"Manual"}</div></div>
         <div><div class="k">Agendamento</div><div class="v">${os.agendamento
           ?`${fmtData(os.agendamento.data)} · ${esc(os.agendamento.janela)} · ${esc(os.agendamento.tecnico)}`:"Falta agendar"}</div></div>
         <div><div class="k">Garantia</div><div class="v">${os.garantiaDias} dias${os.concluidaEm?` · até ${fmtData(addDias(os.concluidaEm,os.garantiaDias))}`:""}</div></div>
       </div>
-      ${orc?itensHtml(orc):""}
+      ${os.itensSnapshot?.length?itensHtml({itens:os.itensSnapshot,descontoCent:os.descontoSnapshotCent||0}):orc?itensHtml(orc):""}
+      <p class="faint small">Itens congelados da proposta aprovada — editar o orçamento depois não muda esta OS.</p>
       <div class="row no-print">
         <a class="btn ghost sm" href="tel:+55${soDigitos(c?.fone)}">Ligar</a>
-        <a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,`Olá, ${c?.nome||""}! Sobre a OS #${os.numero} (${os.servico})…`))}">WhatsApp</a>
+        <a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,`Olá, ${c?.nome||""}! Sobre a OS-${os.numero} (${os.servico})…`))}">WhatsApp</a>
         ${c?.endereco?`<a class="btn ghost sm" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.endereco)}">Mapa</a>`:""}
       </div>
     </section>
@@ -840,9 +961,9 @@ function screenOs(id){
         <div><div class="k">Vencimento</div><div class="v">${os.vencimento?fmtData(os.vencimento):"—"}</div></div>
       </div>
       ${os.pagamentos.length?`<div class="list">${os.pagamentos.map(p=>`<div class="att-item">
-        <div class="att-main"><div class="cell-main">${brl(p.valorCent)} · ${esc(p.forma)}</div>
-        <div class="cell-sub">${fmtData(p.data)}</div></div>
-        <button class="btn sm danger" data-estornar="${p.id}">Estornar</button></div>`).join("")}</div>`:""}
+        <div class="att-main"><div class="cell-main">${brl(p.valorCent)} · ${esc(p.forma)}${p.estornado?' <span class="chip bad">Estornado</span>':""}</div>
+        <div class="cell-sub">${fmtData(p.data)}${p.estornado?` · estornado em ${fmtData(p.estornadoEm)}`:""}</div></div>
+        ${p.estornado?"":`<button class="btn sm danger" data-estornar="${p.id}">Estornar</button>`}</div>`).join("")}</div>`:""}
       ${saldoOs(os)>0&&os.status!=="cancelada"?`<div class="row">
         <button class="btn" id="registrar-pagamento">Registrar pagamento</button>
         <a class="btn ghost" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgCobrar))}">Cobrar no WhatsApp</a>
@@ -856,7 +977,7 @@ function screenOs(id){
 }
 async function registrarPagamento(os){
   const saldo=saldoOs(os);
-  const valor=await confirmar({titulo:`Registrar pagamento — OS #${os.numero}`,
+  const valor=await confirmar({titulo:`Registrar pagamento — OS-${os.numero}`,
     texto:`Saldo atual: ${brl(saldo)}. Pagamento parcial é aceito; o saldo atualiza na hora.`,
     confirmarLabel:"Registrar",
     campo:{label:"Valor recebido (R$)",inputmode:"decimal",valor:(saldo/100).toFixed(2).replace(".",","),
@@ -872,7 +993,7 @@ async function registrarPagamento(os){
   os.pagamentos.push({id:uid("pag"),valorCent:cent,forma,data:hojeISO()});
   registrar(os,`Pagamento de ${brl(cent)} recebido (${forma})`);
   save();render();
-  toast(`Pagamento de ${brl(cent)} registrado. Saldo: ${brl(saldoOs(os))}.`,()=>restaurar(antes));
+  toastDesfazer(`Pagamento de ${brl(cent)} registrado. Saldo: ${brl(saldoOs(os))}.`,antes);
 }
 function ligarOs(id){
   const os=osById(id);if(!os)return;
@@ -880,12 +1001,14 @@ function ligarOs(id){
     e.preventDefault();
     const data=$("#ag-data").value,janela=$("#ag-janela").value,tecnico=$("#ag-tecnico").value;
     if(!data){toast("Escolha a data da visita.");return}
-    const conflito=state.ordens.find(o=>o.id!==os.id&&o.agendamento?.data===data
-      &&o.agendamento?.janela===janela&&o.agendamento?.tecnico===tecnico
-      &&["agendada","em_execucao"].includes(o.status));
+    if(data<hojeISO()){toast("Não dá pra agendar no passado. Escolha hoje ou depois.");return}
+    const [ini,fim]=janelaMin(janela)||[0,0];
+    const conflito=state.ordens.find(o=>{if(o.id===os.id||o.agendamento?.data!==data
+      ||o.agendamento?.tecnico!==tecnico||!["agendada","em_execucao","aguardando_peca"].includes(o.status))return false;
+      const j=janelaMin(o.agendamento.janela);return j&&ini<j[1]&&j[0]<fim});
     if(conflito){
       const ok=await confirmar({titulo:"Conflito de agenda",
-        texto:`${tecnico} já tem a OS #${conflito.numero} (${cliente(conflito.clienteId)?.nome}) em ${fmtData(data)}, ${janela}. Agendar mesmo assim?`,
+        texto:`${tecnico} já tem a OS-${conflito.numero} (${cliente(conflito.clienteId)?.nome}) em ${fmtData(data)}, ${janela}. Agendar mesmo assim?`,
         confirmarLabel:"Agendar mesmo assim",perigo:true});
       if(!ok)return;
     }
@@ -894,39 +1017,46 @@ function ligarOs(id){
     if(os.status==="aberta"||os.status==="aguardando_peca")os.status="agendada";
     registrar(os,`Visita agendada: ${fmtData(data)}, ${janela} (${tecnico})`);
     save();render();
-    toast(`Visita agendada: ${fmtData(data)}, ${janela}.`,()=>restaurar(antes));
+    toastDesfazer(`Visita agendada: ${fmtData(data)}, ${janela}.`,antes);
   });
   $("#registrar-pagamento")?.addEventListener("click",()=>registrarPagamento(os));
   $$("[data-estornar]").forEach(b=>b.onclick=async()=>{
     const p=os.pagamentos.find(x=>x.id===b.dataset.estornar);if(!p)return;
     const ok=await confirmar({titulo:"Estornar pagamento?",
-      texto:`${brl(p.valorCent)} (${p.forma}) volta pro saldo da OS #${os.numero}.`,
+      texto:`${brl(p.valorCent)} (${p.forma}) volta pro saldo da OS-${os.numero}.`,
       confirmarLabel:"Estornar",perigo:true});
     if(!ok)return;
     const antes=snapshot();
-    os.pagamentos=os.pagamentos.filter(x=>x.id!==p.id);
-    registrar(os,`Pagamento de ${brl(p.valorCent)} estornado`);
-    save();render();toast("Pagamento estornado.",()=>restaurar(antes));
+    p.estornado=true;p.estornadoEm=hojeISO();
+    registrar(os,`Pagamento de ${brl(p.valorCent)} estornado (lançamento preservado)`);
+    save();render();toastDesfazer("Pagamento estornado.",antes);
   });
   $("#cancelar-os")?.addEventListener("click",async()=>{
-    const motivo=await confirmar({titulo:`Cancelar OS #${os.numero}?`,
-      texto:"O histórico fica guardado e dá pra reabrir depois.",
+    const motivo=await confirmar({titulo:`Cancelar OS-${os.numero}?`,
+      texto:pagoOs(os)>0
+        ?`Atenção: já foram recebidos ${brl(pagoOs(os))} nesta OS. Cancelar não devolve o dinheiro — combine a devolução com o cliente e registre. O histórico fica guardado.`
+        :"O histórico fica guardado e dá pra reabrir depois.",
       confirmarLabel:"Cancelar OS",perigo:true,
       campo:{label:"Motivo",tipo:"textarea",obrigatorio:true,placeholder:"Ex.: cliente desistiu, equipamento trocado…",
         erro:"Informe o motivo do cancelamento."}});
     if(!motivo)return;
     const antes=snapshot();
     os.status="cancelada";registrar(os,`OS cancelada: ${motivo}`);
-    save();render();toast(`OS #${os.numero} cancelada.`,()=>restaurar(antes));
+    save();render();toastDesfazer(`OS-${os.numero} cancelada.`,antes);
   });
   $("#reabrir")?.addEventListener("click",async()=>{
-    const ok=await confirmar({titulo:`Reabrir OS #${os.numero}?`,
-      texto:"Ela volta pra aberta e precisa ser reagendada.",confirmarLabel:"Reabrir"});
+    const ok=await confirmar({titulo:`Reabrir OS-${os.numero}?`,
+      texto:"Ela volta pra aberta e precisa ser reagendada. Checklist, fotos e assinatura da execução anterior são arquivados — a nova execução começa limpa, sem reaproveitar aceite antigo.",
+      confirmarLabel:"Reabrir"});
     if(!ok)return;
     const antes=snapshot();
-    os.status="aberta";os.agendamento=null;os.concluidaEm=null;
-    registrar(os,"OS reaberta");save();render();
-    toast(`OS #${os.numero} reaberta.`,()=>restaurar(antes));
+    os.execucoesAnteriores=os.execucoesAnteriores||[];
+    if(os.execucao&&(os.execucao.assinatura||os.execucao.fotoAntes||Object.keys(os.execucao.checklist||{}).length))
+      os.execucoesAnteriores.push({arquivadaEm:hojeISO(),concluidaEm:os.concluidaEm,execucao:os.execucao});
+    os.execucao={checklist:{},checklistNA:{},fotoAntes:null,fotoDepois:null,assinatura:null,aceiteDigitado:null,clienteAusente:false,ausenteMotivo:"",observacoes:""};
+    os.status="aberta";os.agendamento=null;os.concluidaEm=null;os.vencimento=null;
+    registrar(os,"OS reaberta (execução anterior arquivada)");save();render();
+    toastDesfazer(`OS-${os.numero} reaberta.`,antes);
   });
   $("#aguardar-peca")?.addEventListener("click",async()=>{
     const nota=await confirmar({titulo:"Aguardando qual peça?",confirmarLabel:"Registrar",
@@ -937,8 +1067,13 @@ function ligarOs(id){
     registrar(os,`Aguardando peça: ${nota}`);save();render();toast("OS marcada como aguardando peça.");
   });
   $("#peca-chegou")?.addEventListener("click",()=>{
-    os.status=os.agendamento?"agendada":"aberta";os.pecaNota=null;
-    registrar(os,"Peça chegou");save();render();toast("Peça registrada. Reagende se precisar.");
+    const visitaFutura=os.agendamento&&os.agendamento.data>=hojeISO();
+    os.status=visitaFutura?"agendada":"aberta";
+    if(!visitaFutura)os.agendamento=null;
+    os.pecaNota=null;
+    registrar(os,visitaFutura?"Peça chegou — visita mantida":"Peça chegou — falta reagendar a visita");
+    save();render();
+    toast(visitaFutura?"Peça registrada. Visita mantida.":"Peça registrada. Agende a visita aqui na OS.");
   });
 }
 
@@ -952,11 +1087,12 @@ function screenCampo(id){
     return shell(`${cabecalhoOs(os)}
     <section class="card stack"><h2>Execução indisponível</h2>
       <p class="muted">Esta OS está como “${esc(STATUS_OS[os.status][0])}”. Só executa OS agendada ou em execução — orçamento sem aprovação nunca entra em campo.</p>
-      <div class="row"><a class="btn" href="#/os/${os.id}">Voltar pra OS #${os.numero}</a></div>
+      <div class="row"><a class="btn" href="#/os/${os.id}">Voltar pra OS-${os.numero}</a></div>
     </section>`,"ordens");
   }
-  const ex=os.execucao;
+  const ex=os.execucao;ex.checklistNA=ex.checklistNA||{};
   const itens=CHECKLISTS[os.servico]||CHECKLISTS["Manutenção preventiva"];
+  const travado=os.status!=="em_execucao";
   return shell(`
   ${cabecalhoOs(os)}
   <section class="card stack">
@@ -974,39 +1110,53 @@ function screenCampo(id){
       <a class="btn ghost sm" href="#/os/${os.id}">Detalhe da OS</a>
     </div>
   </section>
+  ${travado?`<div class="notice info">Toque em <b>Iniciar execução</b> pra liberar checklist, fotos e aceite. Nada é marcado antes de começar.</div>`:""}
   <section class="card stack"><h2>Checklist — ${esc(os.servico)}</h2>
-    <div>${itens.map((item,i)=>`<label class="check-item">
-      <input type="checkbox" data-check="${i}" ${ex.checklist[i]?"checked":""}>
-      <span>${esc(item)}</span></label>`).join("")}</div>
+    <div>${itens.map((item,i)=>`<div class="check-item">
+      <label style="display:flex;gap:12px;flex:1;cursor:pointer">
+      <input type="checkbox" data-check="${i}" ${ex.checklist[i]?"checked":""} ${travado||ex.checklistNA[i]?"disabled":""}>
+      <span>${esc(item)}</span></label>
+      <label class="small faint" style="display:flex;gap:6px;align-items:center;cursor:pointer">
+      <input type="checkbox" data-check-na="${i}" ${ex.checklistNA[i]?"checked":""} ${travado?"disabled":""} style="width:20px;height:20px;min-height:20px">Não se aplica</label>
+      </div>`).join("")}</div>
   </section>
   <section class="card stack"><h2>Fotos do serviço</h2>
     <div class="photo-grid">
       ${[["fotoAntes","Antes"],["fotoDepois","Depois"]].map(([campo,label])=>`
       <div class="photo-slot"><b>${label}</b>
-        ${ex[campo]?`<img src="${ex[campo]}" alt="Foto ${label.toLowerCase()} do serviço da OS #${os.numero}">`
+        ${ex[campo]?`<img src="${esc(ex[campo])}" alt="Foto ${label.toLowerCase()} do serviço da OS-${os.numero}">`
           :`<p class="muted small">Nenhuma foto ainda. A foto é reduzida no aparelho e sem localização.</p>`}
-        <label class="btn ghost sm" style="cursor:pointer">${ex[campo]?"Trocar foto":"Enviar foto "+label.toLowerCase()}
-          <input type="file" accept="image/jpeg,image/png,image/webp" data-foto="${campo}" hidden></label>
+        <label class="btn ghost sm upload-label" style="cursor:pointer">${ex[campo]?"Trocar foto":"Enviar foto "+label.toLowerCase()}
+          <input type="file" accept="image/jpeg,image/png,image/webp" data-foto="${campo}" class="sr-only-input" ${travado?"disabled":""} aria-label="Enviar foto ${label.toLowerCase()}"></label>
       </div>`).join("")}
     </div>
   </section>
   <section class="card stack"><h2>Aceite do cliente</h2>
     <p class="muted small">Assinatura na tela é registro de aceite do serviço, não certificado digital.</p>
-    <canvas class="signature" id="assinatura" width="900" height="340" aria-label="Área de assinatura do cliente"></canvas>
+    <canvas class="signature" id="assinatura" width="900" height="340" role="img" aria-label="Área de assinatura do cliente. Sem toque ou mouse, use o aceite digitado abaixo."></canvas>
+    <div class="field"><label for="aceite-nome">Ou aceite digitado (teclado / cliente sem assinar na tela)</label>
+      <div class="row"><input id="aceite-nome" style="flex:1 1 220px" placeholder="Nome de quem aceitou" value="${esc(ex.aceiteDigitado||"")}" ${travado?"disabled":""}>
+      <button class="btn ghost sm" id="registrar-aceite" ${travado?"disabled":""}>Registrar aceite</button></div>
+      ${ex.aceiteDigitado?`<span class="hint">Aceite digitado registrado: ${esc(ex.aceiteDigitado)}</span>`:""}</div>
     <div class="row">
-      <button class="btn ghost sm" id="limpar-assinatura">Limpar assinatura</button>
+      <button class="btn ghost sm" id="limpar-assinatura" ${travado?"disabled":""}>Limpar assinatura</button>
       <span class="small ${ex.assinatura?"":"faint"}" id="assinatura-status">${ex.assinatura?"Assinatura registrada nesta OS.":"Ainda sem assinatura."}</span>
     </div>
-    <label class="check-item"><input type="checkbox" id="cliente-ausente" ${ex.clienteAusente?"checked":""}>
+    <label class="check-item"><input type="checkbox" id="cliente-ausente" ${ex.clienteAusente?"checked":""} ${travado?"disabled":""}>
       <span>Cliente ausente na conclusão (ex.: portaria/condomínio)</span></label>
     <div class="field" id="ausente-box" ${ex.clienteAusente?"":"hidden"}>
       <label for="ausente-motivo">Quem recebeu / motivo da ausência</label>
-      <input id="ausente-motivo" value="${esc(ex.ausenteMotivo||"")}" placeholder="Ex.: entregue ao porteiro Carlos">
+      <input id="ausente-motivo" value="${esc(ex.ausenteMotivo||"")}" placeholder="Ex.: entregue ao porteiro Carlos" ${travado?"disabled":""}>
     </div>
     <div class="field"><label for="observacoes">Observações do técnico</label>
-      <textarea id="observacoes" placeholder="Ex.: dreno desobstruído, testar em 7 dias…">${esc(ex.observacoes||"")}</textarea></div>
-    <span class="error" id="campo-erro" hidden></span>
-    <button class="btn" id="concluir" style="min-height:52px">Concluir OS #${os.numero} e gerar comprovante</button>
+      <textarea id="observacoes" placeholder="Ex.: dreno desobstruído, testar em 7 dias…" ${travado?"disabled":""}>${esc(ex.observacoes||"")}</textarea></div>
+    <div class="field"><label for="vencimento-dias">Vencimento do saldo (combinado com o cliente)</label>
+      <select id="vencimento-dias" ${travado?"disabled":""}>
+        <option value="0">Na conclusão (hoje)</option>
+        <option value="7" selected>7 dias</option><option value="15">15 dias</option><option value="30">30 dias</option>
+      </select></div>
+    <span class="error" id="campo-erro" role="alert" hidden></span>
+    <button class="btn" id="concluir" style="min-height:52px" ${travado?"disabled":""}>Concluir OS-${os.numero} e gerar comprovante</button>
   </section>`,"ordens");
 }
 function ligarCampo(id){
@@ -1019,18 +1169,27 @@ function ligarCampo(id){
   $$("[data-check]").forEach(cb=>cb.addEventListener("change",()=>{
     ex.checklist[cb.dataset.check]=cb.checked;save();
   }));
+  $$("[data-check-na]").forEach(cb=>cb.addEventListener("change",()=>{
+    ex.checklistNA=ex.checklistNA||{};ex.checklistNA[cb.dataset.checkNa]=cb.checked;
+    if(cb.checked)ex.checklist[cb.dataset.checkNa]=false;save();render();
+  }));
+  $("#registrar-aceite")?.addEventListener("click",()=>{
+    const nome=$("#aceite-nome").value.trim();
+    if(nome.length<3){toast("Digite o nome de quem aceitou.");return}
+    ex.aceiteDigitado=nome;save();render();toast("Aceite digitado registrado nesta OS.");
+  });
   $$("[data-foto]").forEach(input=>input.addEventListener("change",()=>{
     const file=input.files?.[0];if(!file)return;
     if(!/^image\/(jpeg|png|webp)$/.test(file.type)){toast("Envie foto JPG, PNG ou WebP.");return}
     if(file.size>12*1024*1024){toast("Foto muito grande (máx. 12 MB).");return}
     const url=URL.createObjectURL(file);const img=new Image();
     img.onload=()=>{
-      const max=1280,escala=Math.min(1,max/Math.max(img.width,img.height));
+      const max=1024,escala=Math.min(1,max/Math.max(img.width,img.height));
       const cv=document.createElement("canvas");
       cv.width=Math.round(img.width*escala);cv.height=Math.round(img.height*escala);
       cv.getContext("2d").drawImage(img,0,0,cv.width,cv.height);
       URL.revokeObjectURL(url);
-      ex[input.dataset.foto]=cv.toDataURL("image/jpeg",0.82); /* re-encoda: mata EXIF/GPS */
+      ex[input.dataset.foto]=cv.toDataURL("image/jpeg",0.75); /* re-encoda menor: mata EXIF/GPS e poupa espaço */
       save();render();toast("Foto registrada nesta OS.");
     };
     img.onerror=()=>{URL.revokeObjectURL(url);toast("Não consegui ler essa foto.")};
@@ -1044,16 +1203,18 @@ function ligarCampo(id){
       img.onload=()=>ctx.drawImage(img,0,0,canvas.width,canvas.height);img.src=ex.assinatura}
   };
   desenharSalva();
-  let desenhando=false,ultimo=null;
+  let desenhando=false,ultimo=null,traco=0;
   const pos=e=>{const r=canvas.getBoundingClientRect();
     return{x:(e.clientX-r.left)*canvas.width/r.width,y:(e.clientY-r.top)*canvas.height/r.height}};
-  canvas.addEventListener("pointerdown",e=>{desenhando=true;ultimo=pos(e);canvas.setPointerCapture(e.pointerId)});
+  canvas.addEventListener("pointerdown",e=>{if(os.status!=="em_execucao")return;desenhando=true;traco=0;ultimo=pos(e);canvas.setPointerCapture(e.pointerId)});
   canvas.addEventListener("pointermove",e=>{
     if(!desenhando)return;const p=pos(e);
     ctx.strokeStyle=corTraco();ctx.lineWidth=3.4;ctx.lineCap="round";
+    traco+=Math.hypot(p.x-ultimo.x,p.y-ultimo.y);
     ctx.beginPath();ctx.moveTo(ultimo.x,ultimo.y);ctx.lineTo(p.x,p.y);ctx.stroke();ultimo=p;
   });
   const parar=()=>{if(!desenhando)return;desenhando=false;
+    if(traco<40){desenharSalva();toast("Assinatura muito curta — peça pra assinar de verdade ou use o aceite digitado.");return}
     ex.assinatura=canvas.toDataURL("image/png");save();
     const st=$("#assinatura-status");if(st){st.textContent="Assinatura registrada nesta OS.";st.classList.remove("faint")}};
   canvas.addEventListener("pointerup",parar);canvas.addEventListener("pointercancel",parar);
@@ -1081,26 +1242,28 @@ function ligarCampo(id){
   });
   $("#concluir")?.addEventListener("click",async()=>{
     const itens=CHECKLISTS[os.servico]||[];
-    const faltando=itens.filter((_,i)=>!ex.checklist[i]);
+    const faltando=itens.filter((_,i)=>!ex.checklist[i]&&!(ex.checklistNA||{})[i]);
     const erroEl=$("#campo-erro");
     const falhar=msg=>{erroEl.textContent=msg;erroEl.hidden=false;
       erroEl.scrollIntoView({behavior:"smooth",block:"center"})};
     if(os.status!=="em_execucao")return falhar("Inicie a execução antes de concluir.");
     if(faltando.length)return falhar(`Checklist incompleto: falta “${faltando[0]}”${faltando.length>1?` e mais ${faltando.length-1}`:""}.`);
     if(!ex.fotoAntes||!ex.fotoDepois)return falhar("Envie a foto do antes e a do depois pra concluir.");
-    if(!ex.assinatura&&!ex.clienteAusente)return falhar("Pegue a assinatura do cliente ou marque cliente ausente.");
+    if(!ex.assinatura&&!ex.aceiteDigitado&&!ex.clienteAusente)return falhar("Pegue a assinatura, registre o aceite digitado ou marque cliente ausente.");
     if(ex.clienteAusente&&!ex.ausenteMotivo.trim())return falhar("Informe quem recebeu o serviço na ausência do cliente.");
-    const ok=await confirmar({titulo:`Concluir OS #${os.numero}?`,
-      texto:`Saldo de ${brl(saldoOs(os))} vence em 7 dias. O comprovante fica pronto pra enviar no WhatsApp.`,
+    const diasVenc=parseInt($("#vencimento-dias")?.value||"7",10);
+    const ok=await confirmar({titulo:`Concluir OS-${os.numero}?`,
+      texto:saldoOs(os)>0?`Saldo de ${brl(saldoOs(os))} vence ${diasVenc===0?"hoje":`em ${diasVenc} dias`}, como combinado. O comprovante fica pronto pra enviar no WhatsApp.`
+        :"Sem saldo pendente. O comprovante fica pronto pra enviar no WhatsApp.",
       confirmarLabel:"Concluir OS"});
     if(!ok)return;
     const antes=snapshot();
     os.status="concluida";os.concluidaEm=hojeISO();
-    if(saldoOs(os)>0)os.vencimento=addDias(hojeISO(),7);
-    registrar(os,ex.assinatura?"Serviço concluído e assinado pelo cliente"
+    os.vencimento=saldoOs(os)>0?addDias(hojeISO(),diasVenc):null;
+    registrar(os,ex.assinatura?"Serviço concluído e assinado pelo cliente":ex.aceiteDigitado?`Serviço concluído com aceite digitado de ${ex.aceiteDigitado}`
       :`Serviço concluído com cliente ausente (${ex.ausenteMotivo})`);
     save();location.hash="#/os/"+os.id+"/comprovante";
-    toast(`OS #${os.numero} concluída.`,()=>restaurar(antes));
+    toastDesfazer(`OS-${os.numero} concluída.`,antes);
   });
 }
 function screenComprovante(id){
@@ -1109,9 +1272,14 @@ function screenComprovante(id){
     <a class="btn" href="#/ordens">Voltar às ordens</a></div>`,"ordens");
   const c=cliente(os.clienteId),e=equip(os.equipamentoId),orc=orcById(os.orcamentoId),ex=os.execucao;
   const cfg=state.config;
-  const texto=`Comprovante ${cfg.empresa} — OS #${os.numero}\nCliente: ${c?.nome||""}\nServiço: ${os.servico}${e?` (${e.descricao})`:""}\nValor: ${brl(os.valorCent)} · Recebido: ${brl(pagoOs(os))} · Saldo: ${brl(saldoOs(os))}${os.vencimento&&saldoOs(os)>0?`\nVencimento: ${fmtData(os.vencimento)}`:""}${cfg.pix&&saldoOs(os)>0?`\nPix: ${cfg.pix}`:""}\nGarantia: ${os.garantiaDias} dias${os.concluidaEm?` (até ${fmtData(addDias(os.concluidaEm,os.garantiaDias))})`:""}`;
+  if(os.status!=="concluida")return shell(`${cabecalhoOs(os)}
+    <section class="card stack"><h2>Comprovante ainda não existe</h2>
+      <p class="muted">Comprovante só é gerado depois de concluir a OS em campo, com checklist, fotos e aceite. Esta OS está como “${esc(STATUS_OS[os.status][0])}”.</p>
+      <div class="row"><a class="btn" href="#/os/${os.id}">Voltar pra OS-${os.numero}</a></div>
+    </section>`,"ordens");
+  const texto=`Comprovante ${cfg.empresa} — OS-${os.numero}\nCliente: ${c?.nome||""}\nServiço: ${os.servico}${e?` (${e.descricao})`:""}\nValor: ${brl(os.valorCent)} · Recebido: ${brl(pagoOs(os))} · Saldo: ${brl(saldoOs(os))}${os.vencimento&&saldoOs(os)>0?`\nVencimento: ${fmtData(os.vencimento)}`:""}${cfg.pix&&saldoOs(os)>0?`\nPix: ${cfg.pix}`:""}\nGarantia: ${os.garantiaDias} dias${os.concluidaEm?` (até ${fmtData(addDias(os.concluidaEm,os.garantiaDias))})`:""}`;
   return shell(`
-  <div class="page-head"><div><h1>Comprovante — OS #${os.numero}</h1>
+  <div class="page-head"><div><h1>Comprovante — OS-${os.numero}</h1>
     <p class="sub">${esc(cfg.empresa)} · ${esc(cfg.cidade)}</p></div>
     <div class="spacer"></div>${chip(STATUS_OS,os.status)}</div>
   <section class="card stack">
@@ -1123,36 +1291,49 @@ function screenComprovante(id){
       <div><div class="k">Técnico</div><div class="v">${esc(os.agendamento?.tecnico||"—")}</div></div>
       <div><div class="k">Garantia</div><div class="v">${os.garantiaDias} dias${os.concluidaEm?` · até ${fmtData(addDias(os.concluidaEm,os.garantiaDias))}`:""}</div></div>
     </div>
-    ${orc?itensHtml(orc):""}
+    ${os.itensSnapshot?.length?itensHtml({itens:os.itensSnapshot,descontoCent:os.descontoSnapshotCent||0}):orc?itensHtml(orc):""}
     ${ex.observacoes?`<p class="muted"><b>Observações:</b> ${esc(ex.observacoes)}</p>`:""}
     <div class="kv">
       <div><div class="k">Valor</div><div class="v">${brl(os.valorCent)}</div></div>
       <div><div class="k">Recebido</div><div class="v">${brl(pagoOs(os))}</div></div>
       <div><div class="k">Saldo</div><div class="v">${brl(saldoOs(os))}${os.vencimento&&saldoOs(os)>0?` · vence ${fmtData(os.vencimento)}`:""}</div></div>
-      <div><div class="k">Aceite</div><div class="v">${ex.assinatura?"Assinado pelo cliente":ex.clienteAusente?`Cliente ausente — ${esc(ex.ausenteMotivo)}`:"Sem registro"}</div></div>
+      <div><div class="k">Aceite</div><div class="v">${ex.assinatura?"Assinado pelo cliente":ex.aceiteDigitado?`Aceite digitado — ${esc(ex.aceiteDigitado)}`:ex.clienteAusente?`Cliente ausente — ${esc(ex.ausenteMotivo)}`:"Sem registro"}</div></div>
     </div>
     ${ex.fotoAntes||ex.fotoDepois?`<div class="photo-grid">
-      ${ex.fotoAntes?`<div class="photo-slot"><b>Antes</b><img src="${ex.fotoAntes}" alt="Foto do antes"></div>`:""}
-      ${ex.fotoDepois?`<div class="photo-slot"><b>Depois</b><img src="${ex.fotoDepois}" alt="Foto do depois"></div>`:""}
+      ${ex.fotoAntes?`<div class="photo-slot"><b>Antes</b><img src="${esc(ex.fotoAntes)}" alt="Foto do antes"></div>`:""}
+      ${ex.fotoDepois?`<div class="photo-slot"><b>Depois</b><img src="${esc(ex.fotoDepois)}" alt="Foto do depois"></div>`:""}
     </div>`:""}
     <div class="row no-print">
       <a class="btn" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,texto))}">Enviar no WhatsApp do cliente</a>
-      <button class="btn ghost" onclick="window.print()">Imprimir / PDF</button>
+      <button class="btn ghost" id="imprimir">Imprimir / PDF</button>
       <a class="btn ghost" href="#/os/${os.id}">Voltar pra OS</a>
     </div>
   </section>`,"ordens");
 }
 
 /* ---------------- Agenda ---------------- */
+let agendaOffset=0;
 function screenAgenda(){
   const h=hojeISO();
-  const dias=[...Array(7)].map((_,i)=>addDias(h,i));
+  const inicio=addDias(h,agendaOffset);
+  const dias=[...Array(7)].map((_,i)=>addDias(inicio,i));
+  const atrasadas=state.ordens.filter(o=>o.agendamento&&o.agendamento.data<h
+    &&["agendada","em_execucao","aguardando_peca"].includes(o.status));
   const semData=state.ordens.filter(o=>o.status==="aberta");
   return shell(`
-  <div class="page-head"><div><h1>Agenda</h1><p class="sub">Próximos 7 dias, por data de verdade.</p></div></div>
+  <div class="page-head"><div><h1>Agenda</h1><p class="sub">${fmtData(inicio)} a ${fmtData(addDias(inicio,6))}, por data de verdade.</p></div>
+    <div class="spacer"></div><div class="row">
+      <button class="btn ghost sm" id="agenda-ant">← Semana anterior</button>
+      <button class="btn ghost sm" id="agenda-hoje">Hoje</button>
+      <button class="btn ghost sm" id="agenda-prox">Próxima semana →</button></div></div>
+  ${atrasadas.length?`<section class="card attention"><div class="card-head"><h2>Visitas atrasadas (${atrasadas.length})</h2></div>
+    ${atrasadas.map(os=>`<div class="att-item urgent"><span class="time-chip">${fmtData(os.agendamento.data)} · ${esc(os.agendamento.janela)}</span>
+      <div class="att-main"><div class="cell-main">${esc(cliente(os.clienteId)?.nome||"")}</div>
+      <div class="cell-sub">${esc(os.servico)} · OS-${os.numero} · ${esc(os.agendamento.tecnico)}</div></div>
+      ${chip(STATUS_OS,os.status)}<a class="btn sm" href="#/os/${os.id}">Reagendar</a></div>`).join("")}</section>`:""}
   ${semData.length?`<section class="card attention"><div class="card-head"><h2>Aprovadas, falta agendar (${semData.length})</h2></div>
     ${semData.map(os=>`<div class="att-item"><div class="att-main">
-      <div class="cell-main">OS #${os.numero} · ${esc(cliente(os.clienteId)?.nome||"")}</div>
+      <div class="cell-main">OS-${os.numero} · ${esc(cliente(os.clienteId)?.nome||"")}</div>
       <div class="cell-sub">${esc(os.servico)} · ${brl(os.valorCent)}</div></div>
       <a class="btn sm" href="#/os/${os.id}">Agendar</a></div>`).join("")}</section>`:""}
   ${dias.map(d=>{
@@ -1164,7 +1345,7 @@ function screenAgenda(){
       ${visitas.length?visitas.map(os=>`<div class="att-item">
         <span class="time-chip">${esc(os.agendamento.janela)}</span>
         <div class="att-main"><div class="cell-main">${esc(cliente(os.clienteId)?.nome||"")}</div>
-        <div class="cell-sub">${esc(os.servico)} · OS #${os.numero} · ${esc(os.agendamento.tecnico)}</div></div>
+        <div class="cell-sub">${esc(os.servico)} · OS-${os.numero} · ${esc(os.agendamento.tecnico)}</div></div>
         ${chip(STATUS_OS,os.status)}
         <a class="btn sm ghost" href="#/os/${os.id}">Abrir</a>
         ${["agendada","em_execucao"].includes(os.status)?`<a class="btn sm soft" href="#/os/${os.id}/campo">Campo</a>`:""}
@@ -1255,6 +1436,7 @@ function screenEquipamento(id){
   const c=cliente(e.clienteId);
   const ordens=state.ordens.filter(o=>o.equipamentoId===id).sort((a,b)=>b.numero-a.numero);
   const ultima=ordens.filter(o=>o.concluidaEm).sort((a,b)=>b.concluidaEm.localeCompare(a.concluidaEm))[0];
+  const ehLimpeza=ultima&&["Higienização","Manutenção preventiva"].includes(ultima.servico);
   const proxima=ultima?addDias(ultima.concluidaEm,180):null;
   return shell(`
   <div class="page-head"><div><h1>${esc(e.descricao)}</h1>
@@ -1267,9 +1449,9 @@ function screenEquipamento(id){
     <div class="metric"><div class="label">Último serviço</div>
       <div class="value" style="font-size:20px">${ultima?fmtData(ultima.concluidaEm):"—"}</div>
       <div class="note">${ultima?esc(ultima.servico):"nenhum concluído"}</div></div>
-    <div class="metric"><div class="label">Próxima limpeza sugerida</div>
+    <div class="metric"><div class="label">${ehLimpeza?"Próxima limpeza sugerida":"Revisão sugerida"}</div>
       <div class="value" style="font-size:20px">${proxima?fmtData(proxima):"—"}</div>
-      <div class="note">6 meses após o último serviço — é daqui que volta cliente</div></div>
+      <div class="note">Sugestão de 6 meses após o último serviço — confirme se faz sentido pra este aparelho</div></div>
     <div class="metric"><div class="label">Garantia vigente</div>
       <div class="value" style="font-size:20px">${ultima&&addDias(ultima.concluidaEm,ultima.garantiaDias)>=hojeISO()
         ?"Até "+fmtData(addDias(ultima.concluidaEm,ultima.garantiaDias)):"—"}</div>
@@ -1285,9 +1467,12 @@ function ligarEquipamento(id){
     const c=cliente(e.clienteId);
     try{localStorage.setItem(DRAFT_KEY,JSON.stringify({
       clienteId:e.clienteId,nome:c?.nome||"",fone:c?fmtFone(c.fone):"",endereco:c?.endereco||"",
-      servico:"Higienização",equipamento:e.descricao,
-      descricao:"Retorno programado: limpeza preventiva do aparelho.",
-      itens:[{desc:"Higienização completa",qtd:1,valor:""}],desconto:"",validade:7,
+      servico:(()=>{const u=state.ordens.filter(o=>o.equipamentoId===e.id&&o.concluidaEm)
+        .sort((a,b)=>b.concluidaEm.localeCompare(a.concluidaEm))[0];
+        return u&&["Higienização","Manutenção preventiva"].includes(u.servico)?u.servico:"Manutenção preventiva"})(),
+      equipamento:e.descricao,
+      descricao:"Retorno programado: revisar o aparelho e confirmar o serviço com o cliente.",
+      itens:[{desc:"Revisão / limpeza preventiva",qtd:1,valor:""}],desconto:"",validade:7,
       garantia:state.config.garantiaPadrao}))}catch(err){}
     location.hash="#/novo-orcamento";
     toast("Orçamento de retorno pré-preenchido. Confira o valor e envie.");
@@ -1298,9 +1483,9 @@ function ligarEquipamento(id){
 function linhaFinanceiro(os){
   const c=cliente(os.clienteId);
   const atrasado=os.vencimento&&os.vencimento<hojeISO();
-  const msg=`Olá, ${c?.nome||""}! Sobre a OS #${os.numero} (${os.servico}): saldo de ${brl(saldoOs(os))}${state.config.pix?`. Pix: ${state.config.pix}`:""}. Obrigado!`;
+  const msg=`Olá, ${c?.nome||""}! Sobre a OS-${os.numero} (${os.servico}): saldo de ${brl(saldoOs(os))}${state.config.pix?`. Pix: ${state.config.pix}`:""}. Obrigado!`;
   return `<div class="list-row cols-fin">
-    <span class="cell-main-wrap"><a class="cell-main" href="#/os/${os.id}">OS #${os.numero} · ${esc(c?.nome||"")}</a>
+    <span class="cell-main-wrap"><a class="cell-main" href="#/os/${os.id}">OS-${os.numero} · ${esc(c?.nome||"")}</a>
       <span class="cell-sub" style="display:block">${esc(os.servico)} · recebido ${brl(pagoOs(os))} de ${brl(os.valorCent)}</span></span>
     <span class="cell-when hide-mid"><span class="cell-sub">${os.vencimento
       ?(atrasado?`Venceu ${fmtData(os.vencimento)} (${diasEntre(os.vencimento,hojeISO())} dias)`:`Vence ${fmtData(os.vencimento)}`)
@@ -1315,9 +1500,9 @@ function screenFinanceiro(){
   const dividas=state.ordens.filter(ehDivida)
     .sort((a,b)=>(a.vencimento||"9999").localeCompare(b.vencimento||"9999"));
   const aExecutar=state.ordens.filter(o=>["aberta","agendada","em_execucao","aguardando_peca"].includes(o.status)&&saldoOs(o)>0);
-  const emProposta=state.orcamentos.filter(o=>["enviado","visualizado"].includes(o.status));
+  const emProposta=state.orcamentos.filter(aguardandoOrc);
   const recebidoMes=state.ordens.flatMap(o=>o.pagamentos)
-    .filter(p=>p.data.slice(0,7)===hojeISO().slice(0,7)).reduce((s,p)=>s+p.valorCent,0);
+    .filter(p=>!p.estornado&&p.data.slice(0,7)===hojeISO().slice(0,7)).reduce((s,p)=>s+p.valorCent,0);
   return shell(`
   <div class="page-head"><div><h1>Financeiro</h1>
     <p class="sub">Dívida de verdade separada de proposta e de serviço futuro.</p></div></div>
@@ -1374,15 +1559,15 @@ function screenConfig(){
     <div><button class="btn" type="submit">Salvar configurações</button></div>
   </section></form>
   <section class="card stack"><h2>Seus dados são seus</h2>
-    <p class="muted small">Exporte quando quiser, sem pedir permissão. Planilha abre no Excel; JSON é a cópia completa.</p>
+    <p class="muted small">Exporte quando quiser, sem pedir permissão. CSV é o resumo das ordens (abre no Excel); JSON é a cópia completa dos dados, sem os tokens dos links.</p>
     <div class="row">
       <button class="btn ghost" id="exportar-csv">Exportar planilha (CSV)</button>
       <button class="btn ghost" id="exportar-json">Exportar tudo (JSON)</button>
     </div>
   </section>
   <section class="card stack"><h2>Plano</h2>
-    <p class="muted">Piloto: <b>R$ 49,90/mês</b>, dono + até 3 técnicos, ordens sem teto, teste de 14 dias com tudo liberado.
-    Sem plano grátis permanente que trava no meio do mês.</p>
+    <p class="muted">Hipótese de piloto (ainda não vendido nem cobrado): <b>R$ 49,90/mês</b>, dono + até 3 técnicos, ordens sem teto, teste de 14 dias.
+    Preço só vira decisão depois de validar com donos de empresa de verdade.</p>
     <p class="faint small">Protótipo de demonstração: dados fictícios salvos só neste aparelho, sem login/banco/host reais nesta fase.
     Na versão real: login de provedor consolidado, permissão conferida no servidor, isolamento entre empresas e backup testado.</p>
     <div><button class="btn danger" id="resetar">Restaurar dados de demonstração</button></div>
@@ -1407,7 +1592,9 @@ function ligarConfig(){
     save();render();toast("Configurações salvas neste aparelho.");
   });
   $("#exportar-json")?.addEventListener("click",()=>{
-    baixar("climasul-os-export.json",JSON.stringify(state,null,2),"application/json");
+    const copia=JSON.parse(JSON.stringify(state));
+    copia.orcamentos.forEach(o=>{o.token="removido-na-exportacao"});
+    baixar("climasul-os-export.json",JSON.stringify(copia,null,2),"application/json");
     toast("Exportação JSON gerada.");
   });
   $("#exportar-csv")?.addEventListener("click",()=>{
@@ -1416,7 +1603,9 @@ function ligarConfig(){
       linhas.push([os.numero,c?.nome||"",fmtFone(c?.fone),os.servico,STATUS_OS[os.status][0],
         (os.valorCent/100).toFixed(2).replace(".",","),(pagoOs(os)/100).toFixed(2).replace(".",","),
         (saldoOs(os)/100).toFixed(2).replace(".",","),os.vencimento?fmtData(os.vencimento):""])});
-    baixar("climasul-os-ordens.csv","\ufeff"+linhas.map(l=>l.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(";")).join("\n"),"text/csv");
+    const celula=v=>{let t=String(v);if(/^[=+\-@\t\r]/.test(t))t="'"+t;
+      return `"${t.replace(/"/g,'""')}"`};
+    baixar("climasul-os-ordens.csv","\ufeff"+linhas.map(l=>l.map(celula).join(";")).join("\n"),"text/csv");
     toast("Planilha gerada.");
   });
   $("#resetar")?.addEventListener("click",async()=>{
@@ -1424,6 +1613,7 @@ function ligarConfig(){
       texto:"Volta pros dados fictícios originais e apaga o que você criou neste aparelho.",
       confirmarLabel:"Restaurar",perigo:true});
     if(!ok)return;
+    try{localStorage.setItem(LS_KEY+"-backup-antes-reset",JSON.stringify(state))}catch(e){}
     state=seed();save();localStorage.removeItem(DRAFT_KEY);
     location.hash="#/hoje";render();toast("Demonstração restaurada.");
   });
@@ -1436,12 +1626,14 @@ function parseRota(){
   const partes=caminho.split("/").filter(Boolean);
   return{partes,params:new URLSearchParams(query||"")};
 }
+let ultimaRota=null;
 function render(){
   fecharModal();
   const{partes,params}=parseRota();
   const app=$("#app");
   let html="",ligar=null;
-  if(partes[0]==="o"&&partes[1]){html=screenPublica(partes[1]);ligar=()=>ligarPublica(partes[1])}
+  if(partes[0]==="o"&&partes[1]){const pv=params.get("preview")==="1";
+    html=screenPublica(partes[1],pv);ligar=()=>ligarPublica(partes[1],pv)}
   else if(!partes.length||partes[0]==="hoje"){html=screenHoje()}
   else if(partes[0]==="orcamentos"){html=screenOrcamentos();ligar=ligarOrcamentos}
   else if(partes[0]==="novo-orcamento"){
@@ -1451,19 +1643,30 @@ function render(){
   else if(partes[0]==="ordens"){html=screenOrdens();ligar=()=>{
     $$("[data-filtro-os]").forEach(b=>b.onclick=()=>{filtroOs=b.dataset.filtroOs;render()})}}
   else if(partes[0]==="os"&&partes[1]&&partes[2]==="campo"){html=screenCampo(partes[1]);ligar=()=>ligarCampo(partes[1])}
-  else if(partes[0]==="os"&&partes[1]&&partes[2]==="comprovante"){html=screenComprovante(partes[1])}
+  else if(partes[0]==="os"&&partes[1]&&partes[2]==="comprovante"){html=screenComprovante(partes[1]);
+    ligar=()=>$("#imprimir")?.addEventListener("click",()=>window.print())}
   else if(partes[0]==="os"&&partes[1]){html=screenOs(partes[1]);ligar=()=>ligarOs(partes[1])}
-  else if(partes[0]==="agenda"){html=screenAgenda()}
+  else if(partes[0]==="agenda"){html=screenAgenda();ligar=()=>{
+    $("#agenda-ant")?.addEventListener("click",()=>{agendaOffset-=7;render()});
+    $("#agenda-hoje")?.addEventListener("click",()=>{agendaOffset=0;render()});
+    $("#agenda-prox")?.addEventListener("click",()=>{agendaOffset+=7;render()})}}
   else if(partes[0]==="clientes"){html=screenClientes();ligar=ligarClientes}
   else if(partes[0]==="cliente"&&partes[1]){html=screenCliente(partes[1])}
   else if(partes[0]==="equipamento"&&partes[1]){html=screenEquipamento(partes[1]);ligar=()=>ligarEquipamento(partes[1])}
   else if(partes[0]==="financeiro"){html=screenFinanceiro();ligar=ligarFinanceiro}
   else if(partes[0]==="config"){html=screenConfig();ligar=ligarConfig}
-  else{html=screenHoje()}
+  else{html=shell(`<div class="empty card"><h1>Página não encontrada</h1>
+    <p>Esse endereço não existe aqui. Confira o link ou volte pro início.</p>
+    <a class="btn" href="#/hoje">Voltar pro Hoje</a></div>`,"")}
   app.innerHTML=html;
   ligarShell();
   if(ligar)ligar();
-  window.scrollTo(0,0);
+  const rotaAtual=location.hash;
+  if(rotaAtual!==ultimaRota){window.scrollTo(0,0);
+    const h1=$("h1",app);if(h1){h1.setAttribute("tabindex","-1");h1.focus({preventScroll:true})}}
+  ultimaRota=rotaAtual;
+  const corTema=temaAtual()==="dark"?"#0a0f14":"#f4f6f5";
+  $$('meta[name="theme-color"]').forEach(m=>m.setAttribute("content",corTema));
 }
 window.addEventListener("hashchange",render);
 render();

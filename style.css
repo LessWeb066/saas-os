@@ -307,3 +307,72 @@ canvas.signature{width:100%;height:170px;border:1.5px solid var(--border-strong)
 }
 
 .public-col .att-item{flex-wrap:nowrap}
+
+/* ---------- v4 conserto geral (análise v2) ---------- */
+/* identidade única: logo sempre verde-escuro + menta, nos dois temas */
+.logo-mark{background:#183a30;color:#7ee2b8}
+:root{--border-strong:#6f8a7d}
+input::placeholder,textarea::placeholder{color:var(--faint);opacity:1}
+.btn.sm,.filter,.nav-item{min-height:44px}
+a.metric{color:var(--text);display:block}
+a.metric:hover{background:var(--surface-2);text-decoration:none}
+.metric .value{overflow-wrap:normal}
+.att-item.urgent{border-left:4px solid var(--bad);padding-left:12px;background:var(--bad-bg);border-radius:var(--radius-s)}
+.status-fill.st-aberta{background:var(--info)} .status-fill.st-agendada{background:var(--info)}
+.status-fill.st-em_execucao{background:var(--violet)} .status-fill.st-aguardando_peca{background:var(--warn)}
+.status-fill.st-concluida{background:var(--ok)} .status-fill.st-cancelada{background:var(--bad)}
+/* perigo legível nos dois temas (antes 1,94:1 no escuro) */
+.btn.danger-solid{background:#b42318;color:#ffffff;border-color:#b42318}
+/* toast legível no escuro (antes 1,32:1) */
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .toast{background:#e8eef4;color:#0a0f14}}
+:root[data-theme="dark"] .toast{background:#e8eef4;color:#0a0f14}
+/* upload por teclado: input focável, anel no rótulo */
+.sr-only-input{position:absolute;width:1px;height:1px;min-height:1px;opacity:0;overflow:hidden}
+.upload-label{position:relative}
+.upload-label:focus-within{outline:3px solid var(--accent);outline-offset:2px}
+.public-col .chip{align-self:flex-start}
+.logo span{white-space:nowrap}
+.cols-fin{grid-template-columns:minmax(0,1.5fr) 150px 130px 120px 190px}
+/* listas dentro de meia tela (detalhe cliente) viram card: nome não espreme */
+.grid-2 .list-head{display:none}
+.grid-2 .list-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;padding:15px 2px}
+.grid-2 .list-row .cell-id{grid-column:1;font-size:13px;color:var(--faint);font-weight:700}
+.grid-2 .list-row .cell-main-wrap{grid-column:1;min-width:0}
+.grid-2 .list-row .cell-when{grid-column:1}
+.grid-2 .list-row .cell-status{grid-column:2;grid-row:1/span 2;align-self:start}
+.grid-2 .list-row .cell-value{grid-column:2;grid-row:3;text-align:right}
+.grid-2 .hide-mid{display:block!important}
+/* faixa 640–1023 (modo computador estreito): sidebar fica, lista vira card, nada estoura */
+@media (max-width:1023px){
+  input,select,textarea{font-size:16px}
+  .search input{font-size:16px;min-height:44px}
+  .topbar{padding:0 16px;gap:8px}
+  .topbar .btn .btn-label{display:none}
+  .screen{padding:18px 16px 32px}
+  .list-head{display:none}
+  .list-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;padding:15px 2px}
+  .cols-os,.cols-orc,.cols-fin{grid-template-columns:minmax(0,1fr) auto}
+  .list-row .cell-id{grid-column:1;font-size:13px;color:var(--faint);font-weight:700}
+  .list-row .cell-main-wrap{grid-column:1;min-width:0}
+  .list-row .cell-when{grid-column:1}
+  .list-row .cell-status{grid-column:2;grid-row:1/span 2;align-self:start}
+  .list-row .cell-value{grid-column:2;grid-row:3;text-align:right}
+  .list-row .cell-action{grid-column:1/-1}
+  .list-row .cell-action .btn{flex:1}
+  .hide-mid{display:block!important}
+  .kv{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+}
+/* bottomnav com botão Mais */
+.bottomnav button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 2px 6px;
+  font-size:11.5px;font-weight:600;color:var(--muted);min-height:56px;justify-content:center;
+  background:none;border:0;font-family:inherit;cursor:pointer}
+.bottomnav button.active{color:var(--accent)}
+@media print{
+  :root{--bg:#ffffff;--surface:#ffffff;--surface-2:#f2f2f2;--text:#111111;--muted:#333333;
+    --faint:#444444;--border:#cccccc;--brand:#183a30;--brand-text:#ffffff;--accent:#1e6b4f}
+  body{background:#fff;color:#111}
+  .card{box-shadow:none}
+}
+h1:focus{outline:none}
+.logo>div{min-width:0}
+.logo span{display:block;overflow:hidden;text-overflow:ellipsis}
