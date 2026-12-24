@@ -2,8 +2,9 @@
 /* ClimaSul OS — orçamento ≠ OS, dinheiro em centavos, datas ISO.
    Login Supabase Auth (fetch direto) e dados no banco com RLS por
    empresa; localStorage é só cache offline. Empresa nova nasce vazia.
-   Página do cliente (#/o/<token>) ainda é local neste aparelho: link
-   entre aparelhos espera Edge Function (ver camada de dados abaixo). */
+   Página do cliente (#/o/<token>): token local usa os dados deste
+   aparelho (dono/prévia); token de outro aparelho busca na Edge
+   Function orcamento-publico, sem login. */
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const norm=s=>String(s??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
@@ -72,11 +73,12 @@ const SERVICOS=Object.keys(CHECKLISTS);
    dependência (clientes→equipamentos→orçamentos→versões/itens→
    decisões→OS→visitas/execuções/checklist→pagamentos→eventos→anexos),
    deletes na ordem inversa. Toda query filtra empresa_id além do RLS.
-   Página pública #/o/<token>: continua LOCAL (só abre neste aparelho).
-   Link entre aparelhos espera uma Edge Function no servidor chamando
-   obter_orcamento_publico/decidir_orcamento_publico — essas funções são
-   service_role e NUNCA podem ser expostas no navegador. No banco fica
-   só o SHA-256 do token (token_hash); o token cru vive só neste cache. */
+   Página pública #/o/<token>: se o token está neste aparelho, usa o
+   cache (dono/prévia, fallback offline); senão chama a Edge Function
+   orcamento-publico, que no servidor usa service_role pra chamar
+   obter_orcamento_publico/decidir_orcamento_publico — essas funções
+   NUNCA são expostas no navegador. No banco fica só o SHA-256 do
+   token (token_hash); o token cru vive só no link e neste cache. */
 const LS_BASE="climasul-os-v3";
 let lsChave=null; /* null = sem empresa ativa: nada é salvo */
 let usuario=null,sessao=null,authPronto=false,authModo="entrar",authAviso=null;
@@ -345,7 +347,8 @@ function lerSnapshotPersistido(empresaId){
     return raw?new Map(JSON.parse(raw)):null}catch(_){return null}
 }
 /* Página pública sem login: procura o token nos dados já salvos neste
-   aparelho sem expor o resto do app. Continua local até a Edge Function. */
+   aparelho sem expor o resto do app; se não achar, busca na Edge
+   Function (outro aparelho). */
 function estadoParaTokenPublico(tok){
   if(state.orcamentos.some(o=>o.token&&o.token===tok))return true;
   try{for(let i=0;i<localStorage.length;i++){
@@ -1618,7 +1621,7 @@ function screenOrcamento(id){
     </section>
     <section class="card stack"><h2>Enviar pro cliente aprovar</h2>
       <p class="muted small">O cliente abre só esta proposta, sem conta e sem ver o resto da empresa. Aprovar cria a ordem de serviço; recusar não cancela nada.</p>
-      <div class="notice info"><b>Link ainda local:</b> os dados já estão no banco, mas este link de aprovação por enquanto só abre neste aparelho/navegador. Em outro celular ele aparece como inválido — o link externo real entra com a função de servidor (Edge Function), ainda não ligada. Não prometa o contrário pro cliente; o PDF no WhatsApp funciona em qualquer aparelho.</div>
+      <div class="notice info"><b>Link do cliente:</b> abre em qualquer aparelho, sem login — o cliente aprova, recusa ou pede alteração por ele e a resposta cai aqui. Não compartilhe o link com quem não é o cliente.</div>
       ${o.token?`<div class="link-box"><input id="link-publico" readonly value="${esc(linkPublico(o))}" aria-label="Link de aprovação">
         <button class="btn ghost" id="copiar-link">Copiar link</button></div>`
       :`<div class="notice warn">Este link foi gerado em outro aparelho e, por segurança, o banco guarda só a impressão digital dele. Toque em “Revogar link” pra gerar um novo neste aparelho.</div>`}
@@ -1732,14 +1735,162 @@ function ligarOrcamento(id){
   });
 }
 
+
+/* ---- página pública remota (Edge Function orcamento-publico) ----
+   Cliente final não tem login: quem protege é o token + rate limit no
+   servidor. Aqui só mandamos {acao, token, decisao?, mensagem?} e
+   mostramos o DTO mínimo que volta. Nenhuma chave secreta no front. */
+const URL_FUNCAO_PUBLICA="https://pfokjtdqryepchqjxsnv.functions.supabase.co/orcamento-publico";
+let pubRemoto=null; /* {token,estado:"carregando"|"ok"|"invalido"|"erro",dados} */
+async function chamarFuncaoPublica(corpo){
+  const r=await fetch(URL_FUNCAO_PUBLICA,{method:"POST",
+    headers:{"Content-Type":"application/json"},body:JSON.stringify(corpo)});
+  let dados=null;try{dados=await r.json()}catch(_){ }
+  return{ok:r.ok,status:r.status,dados};
+}
+function buscarPublicoRemoto(tok){
+  if(pubRemoto&&pubRemoto.token===tok&&pubRemoto.estado!=="erro")return;
+  pubRemoto={token:tok,estado:"carregando",dados:null};
+  chamarFuncaoPublica({acao:"obter",token:tok}).then(({ok,status,dados})=>{
+    if(!pubRemoto||pubRemoto.token!==tok)return;
+    if(ok&&dados&&dados.numero!=null)pubRemoto={token:tok,estado:"ok",dados};
+    else if(status===404&&dados?.erro==="link_invalido")
+      pubRemoto={token:tok,estado:"invalido",dados:null};
+    else pubRemoto={token:tok,estado:"erro",dados:null};
+  }).catch(()=>{if(pubRemoto&&pubRemoto.token===tok)
+    pubRemoto={token:tok,estado:"erro",dados:null}});
+  /* re-renderiza quando a resposta chegar, se ainda estiver no link */
+  const aguardar=setInterval(()=>{
+    if(!pubRemoto||pubRemoto.token!==tok||pubRemoto.estado==="carregando"){
+      if(!location.hash.includes("/o/"+tok))clearInterval(aguardar);
+      return}
+    clearInterval(aguardar);
+    if(location.hash.includes("/o/"+tok))render();
+  },200);
+  setTimeout(()=>clearInterval(aguardar),15000);
+}
+function screenPublicaRemota(tok){
+  const wrap=inner=>`<div class="public-wrap"><div class="public-col">${inner}</div></div>`;
+  if(!pubRemoto||pubRemoto.token!==tok||pubRemoto.estado==="carregando")
+    return wrap(`<section class="card stack" style="text-align:center;align-items:center">
+      <h1>Carregando proposta…</h1><p class="muted">Só um instante.</p></section>`);
+  if(pubRemoto.estado==="invalido")
+    return wrap(`<section class="card stack" style="text-align:center;align-items:center">
+      <h1>Link inválido ou expirado</h1>
+      <p class="muted">Peça um link novo pra empresa pelo WhatsApp.</p></section>`);
+  if(pubRemoto.estado==="erro")
+    return wrap(`<section class="card stack" style="text-align:center;align-items:center">
+      <h1>Não consegui carregar a proposta</h1>
+      <p class="muted">Confira sua internet e tente de novo. Se continuar, peça o link de novo pra empresa.</p>
+      <button class="btn" id="pub-tentar">Tentar de novo</button></section>`);
+  const d=pubRemoto.dados,emp=d.empresa||{};
+  const status=d.status==="alteracao_solicitada"?"alteracao":d.status;
+  const expiraData=d.expira_em?String(d.expira_em).slice(0,10):null;
+  const expirado=status==="expirado";
+  const decidido=["aprovado","recusado","alteracao"].includes(status);
+  const podeResponder=["enviado","visualizado"].includes(status);
+  const itens=(d.itens||[]).map(i=>({desc:i.descricao,qtd:Number(i.quantidade)||1,
+    valorCent:i.valor_unitario_centavos}));
+  const oPseudo={itens,descontoCent:d.desconto_centavos||0};
+  return `<div class="public-wrap"><div class="public-col">
+    <div class="public-brand"><div class="logo-mark">${icons.floco}</div>
+      <div><b>${esc(emp.nome||"")}</b><div class="faint small">${esc(emp.cidade||"")}</div></div></div>
+    <section class="card stack">
+      <div><h1>Orçamento ORC-${esc(d.numero)}</h1>
+      <p class="muted">Olá, ${esc(d.cliente?.nome||"")}. Confira a proposta e responda aqui mesmo, sem instalar nada.</p></div>
+      ${chip(STATUS_ORC,status)}
+      <div class="kv">
+        <div><div class="k">Serviço</div><div class="v">${esc(d.servico_tipo||"")}</div></div>
+        <div><div class="k">Equipamento</div><div class="v">${d.equipamento?esc(d.equipamento):"—"}</div></div>
+        <div><div class="k">Garantia</div><div class="v">${esc(d.garantia_dias)} dias</div></div>
+      </div>
+      ${d.descricao?`<p class="muted">${esc(d.descricao)}</p>`:""}
+      ${itensHtml(oPseudo)}
+      <p class="faint small">${expiraData?`Proposta válida até ${fmtData(expiraData)}.`:""} Pagamento combinado com a empresa${status==="aprovado"&&emp.pix_chave?` · Pix: ${esc(emp.pix_chave)}`:""}.</p>
+      ${emp.whatsapp?`<div class="row"><a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(waLink(emp.whatsapp,`Olá! Sobre o orçamento ORC-${d.numero}…`))}">Falar com a empresa no WhatsApp</a></div>`:""}
+    </section>
+    ${decidido?`<div class="notice ${status==="aprovado"?"ok":"info"}">
+      ${status==="aprovado"?"Você aprovou este orçamento. A empresa vai agendar a visita e te chamar no WhatsApp."
+        :status==="recusado"?"Você recusou este orçamento. Se mudar de ideia, chame a empresa no WhatsApp."
+        :"Você pediu uma alteração. A empresa vai ajustar e te mandar a nova versão."}</div>`
+      :expirado?`<div class="notice warn">Esta proposta expirou. Peça uma atualizada pra empresa no WhatsApp.</div>`
+      :`<p class="faint small" style="text-align:center">Ao aprovar, você confirma o serviço e o valor acima. Nada é cobrado agora.</p>`}
+  </div></div>
+  ${podeResponder?`<div class="public-cta">
+    <button class="btn danger" id="pub-recusar">Recusar</button>
+    <button class="btn ghost" id="pub-alterar">Pedir alteração</button>
+    <button class="btn" id="pub-aprovar">Aprovar ${brl(d.total_centavos)}</button>
+  </div>`:""}`;
+}
+function ligarPublicaRemota(tok){
+  $("#pub-tentar")?.addEventListener("click",()=>{
+    pubRemoto=null;buscarPublicoRemoto(tok);render()});
+  if(!pubRemoto||pubRemoto.estado!=="ok")return;
+  const d=pubRemoto.dados;
+  let enviando=false;
+  const decidir=async(decisao,mensagem)=>{
+    if(enviando)return;enviando=true;
+    try{
+      const{ok,status,dados}=await chamarFuncaoPublica(
+        {acao:"decidir",token:tok,decisao,mensagem:mensagem||undefined});
+      if(ok&&dados?.status){
+        /* busca de novo pra refletir o estado final (e o Pix, se aprovado) */
+        const novo=await chamarFuncaoPublica({acao:"obter",token:tok})
+          .catch(()=>null);
+        if(novo?.ok&&novo.dados?.numero!=null)
+          pubRemoto={token:tok,estado:"ok",dados:novo.dados};
+        else if(pubRemoto?.dados)
+          pubRemoto.dados.status=dados.status;
+        render();
+        toast(decisao==="aprovado"?"Orçamento aprovado. Obrigado!"
+          :decisao==="recusado"?"Resposta registrada.":"Pedido enviado pra empresa.");
+      }else if(status===409){
+        pubRemoto=null;buscarPublicoRemoto(tok);render();
+        toast("Esta proposta já foi respondida ou expirou.");
+      }else if(status===429){
+        toast("Muitas tentativas. Espere alguns minutos e tente de novo.");
+      }else{
+        toast("Não consegui enviar sua resposta. Confira a internet e tente de novo.");
+      }
+    }catch(_){
+      toast("Sem conexão. Sua resposta não foi enviada — tente de novo.");
+    }finally{enviando=false}
+  };
+  $("#pub-aprovar")?.addEventListener("click",async()=>{
+    const ok=await confirmar({titulo:`Aprovar ${brl(d.total_centavos)}?`,
+      texto:"A empresa recebe sua aprovação e te chama no WhatsApp pra agendar. Nada é cobrado agora.",
+      confirmarLabel:"Sim, aprovar"});
+    if(ok)decidir("aprovado");
+  });
+  $("#pub-recusar")?.addEventListener("click",async()=>{
+    const motivo=await confirmar({titulo:"Recusar orçamento?",
+      texto:"Você pode contar o motivo (opcional). Isso não cancela nenhum serviço já feito.",
+      confirmarLabel:"Recusar",perigo:true,
+      campo:{label:"Motivo (opcional)",tipo:"textarea",placeholder:"Ex.: achei caro, vou esperar o verão…"}});
+    if(motivo!==null)decidir("recusado",motivo||null);
+  });
+  $("#pub-alterar")?.addEventListener("click",async()=>{
+    const texto=await confirmar({titulo:"O que você quer alterar?",
+      confirmarLabel:"Enviar pedido",
+      campo:{label:"Descreva a alteração",tipo:"textarea",obrigatorio:true,
+        placeholder:"Ex.: pode tirar o deslocamento? Consigo pagar metade agora…",
+        erro:"Escreva o que quer alterar pra empresa entender."}});
+    if(texto)decidir("alteracao",texto);
+  });
+}
+
 /* Página pública: isolada, só esta proposta, sem menu/busca/dados da empresa */
 function screenPublica(tokenUrl,preview=false){
   const o=state.orcamentos.find(x=>x.token===tokenUrl);
   const cfg=state.config;
-  if(!o)return `<div class="public-wrap"><div class="public-col">
-    <section class="card stack" style="text-align:center;align-items:center">
-      <h1>Link inválido ou expirado</h1>
-      <p class="muted">Peça um link novo pra empresa pelo WhatsApp. Por enquanto, este link só funciona no aparelho onde a proposta foi criada.</p></section></div></div>`;
+  if(!o){
+    if(preview)return `<div class="public-wrap"><div class="public-col">
+      <section class="card stack" style="text-align:center;align-items:center">
+        <h1>Link inválido ou expirado</h1>
+        <p class="muted">Peça um link novo pra empresa pelo WhatsApp.</p></section></div></div>`;
+    buscarPublicoRemoto(tokenUrl);
+    return screenPublicaRemota(tokenUrl);
+  }
   const c=cliente(o.clienteId),e=equip(o.equipamentoId);
   const expira=expiraEm(o);
   const expirado=orcExpirado(o);
@@ -1781,7 +1932,8 @@ function screenPublica(tokenUrl,preview=false){
   </div>`:""}`;
 }
 function ligarPublica(tokenUrl,preview=false){
-  const o=state.orcamentos.find(x=>x.token===tokenUrl);if(!o)return;
+  const o=state.orcamentos.find(x=>x.token===tokenUrl);
+  if(!o){if(!preview)ligarPublicaRemota(tokenUrl);return}
   $("#pub-pdf")?.addEventListener("click",()=>baixarPdfOrcamento(o));
   if(preview)return;
   if(o.status==="enviado"&&!orcExpirado(o)){o.status="visualizado";o.visualizadoEm=hojeISO();

@@ -62,14 +62,17 @@ e deriva a sequência do contador/maior número.
 
 ## O que ficou fora (e por quê)
 
-- **Link público entre aparelhos**: `#/o/<token>` continua **local**
-  (só abre neste aparelho/navegador) e a tela avisa isso. Link externo
-  real espera uma **Edge Function** no servidor chamando
-  `obter_orcamento_publico`/`decidir_orcamento_publico` — são funções
-  `service_role` e não podem ser expostas no navegador. Decisão tomada
-  neste aparelho sincroniza; em outro aparelho, o link aparece inválido.
-  Token gerado em outro aparelho não pode ser recuperado (banco guarda
-  só o hash): revogar gera um novo neste aparelho.
+- **Link público entre aparelhos**: `#/o/<token>` abre em qualquer
+  aparelho, sem login. Se o token está neste aparelho, usa o cache
+  (dono/prévia); senão chama a **Edge Function `orcamento-publico`**
+  (`banco/edge-function-orcamento-publico.ts`), que no servidor usa
+  service_role pra chamar `obter_orcamento_publico`/
+  `decidir_orcamento_publico` — nunca expostas no navegador. Deploy
+  pelo painel Supabase (Edge Functions > Create function > nome
+  `orcamento-publico` > colar o arquivo > Deploy) com **Verify JWT
+  desligado** (cliente final não tem login; segurança = token +
+  rate limit). Token gerado em outro aparelho não pode ser recuperado
+  pra reenviar (banco guarda só o hash): revogar gera um novo.
 - **Dono e técnicos (nomes)**: `empresas` não tem esses campos; ficam
   neste aparelho (`localStorage` por empresa), avisado em Configurações.
   Técnico como usuário de verdade (`tecnico_user_id`) espera convites.
