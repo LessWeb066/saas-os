@@ -1,38 +1,46 @@
-# ClimaSul OS — protótipo v2 (visual da referência)
+# ClimaSul OS — protótipo v3 (correções da análise de 5 agentes)
 
-SaaS de ordem de serviço pra microempresa de climatização do Sul.
-Desktop primeiro: sidebar agrupada (Menu/Operação/Gestão), topbar com busca,
-cards de métrica com delta, gráfico de barras, donut de status, tabela de OS.
-**Modo claro e escuro** (segue o aparelho, botão Claro/Escuro na sidebar e na
-topbar, escolha salva). Celular: menu inferior + folha "Mais" com as 12 telas.
-**Sem login, banco ou host real** — dados fictícios em memória, somem ao recarregar.
-Versão anterior guardada em `backup-v1/`.
+SaaS de orçamento + ordem de serviço pra microempresa de climatização do Sul.
+Desktop primeiro, claro/escuro, mobile em cards. Sem login/banco/host reais
+nesta fase: estado salvo no aparelho (localStorage), dados fictícios.
 
-## Como abrir
-Abrir `index.html` no navegador (offline, sem CDN). Atalho `/` foca a busca.
+## O que a v3 corrigiu (análise: `~/workspace/your_files/saas-analise-5-agentes.md`)
 
-## 12 telas funcionais
-Hoje (dashboard) · Nova OS/orçamento · Ordens de serviço · Agenda ·
-Detalhe da OS · Execução em campo · Clientes · Equipamento · Financeiro ·
-Página do cliente · Comprovante · Configurações
+- **Orçamento ≠ OS**: proposta tem ciclo próprio (rascunho → enviado →
+  visualizado → aprovado/recusado/alteração/expirado). Só aprovação cria OS,
+  e ela nasce **aberta**, nunca agendada sozinha. Recusar não cancela nada.
+- **Página do cliente isolada**: `#/o/<token>` sem menu, busca ou dados da
+  empresa — só aquela proposta, com aprovar/recusar/pedir alteração (texto
+  obrigatório). Link visível, copiar e enviar no WhatsApp do cliente
+  (telefone obrigatório e validado).
+- **Tudo amarrado ao ID certo**: detalhe, campo, comprovante e equipamento
+  só abrem a partir do registro; menu tem 7 telas de trabalho.
+- **Campo por OS**: checklist por tipo de serviço, foto antes/depois
+  (re-encodada no aparelho, sem EXIF/GPS) e assinatura salvos **naquela OS**;
+  cliente ausente com motivo; concluir bloqueado sem checklist/fotos/aceite.
+- **Financeiro honesto**: "a receber" é só dívida real (concluída/vencida);
+  proposta e serviço futuro separados. Pagamento parcial, estorno, cobrar no
+  WhatsApp com Pix, confirmação e **desfazer** nas ações destrutivas.
+- **Moeda em centavos**: parser aceita `289,90`, `289.90`, `1.190,00`;
+  negativo e lixo recusados. Datas ISO reais, agenda 7 dias com conflito
+  de técnico detectado.
+- **Mobile de verdade**: listas viram cards (sem tabela rolando), toque
+  ≥44px, input 16px, contraste AA no claro e no escuro, preço nunca corta.
+- **Negócio**: plano piloto R$ 49,90/mês, teste 14 dias, sem grátis
+  permanente; exportação CSV/JSON; equipamento com próxima limpeza
+  sugerida (motor de retorno).
 
-## Fluxos que funcionam clicando
-- Busca global filtra a lista; filtros por status; linha abre detalhe
-- Nova OS: validação junto do campo sem apagar digitado, total automático,
-  cria orçamento e abre a página do cliente
-- Página do cliente: aprovar agenda a visita, alterar registra, recusar cancela
-- Campo: checklist + foto antes/depois + assinatura desenhada;
-  concluir bloqueia sem checklist/assinatura e gera comprovante
-- Financeiro: marcar recebido baixa o total · Agenda: reagendar com histórico
-- Configurações: salvar + exportar JSON · Comprovante: WhatsApp + imprimir/PDF
+## Limites honestos
 
-## Teste (2026-12-24)
-Chromium headless clicando de verdade: 12 telas × desktop 1440 e mobile 360
-× claro e escuro = 48 checks de overflow (scrollWidth == innerWidth, zero
-corte) + 12 checks de fluxo = **60 checks, 0 falhas**. Prints `screenshots/v2-*`
-conferidos visualmente (claro, escuro, mobile, lista, campo, página do cliente).
+Protótipo: sem login, banco, host, nota fiscal ou WhatsApp API. Token do
+link é demonstrativo — em produção: token hasheado no servidor, expiração,
+revogação, permissão por empresa/objeto, upload validado no servidor,
+backup testado (skill `ui_seguranca_saas`).
 
-## Fora desta fase
-Login, banco, host, nota fiscal, estoque, GPS, WhatsApp API, app nativo.
-Quando entrar: skill `ui_seguranca_saas` (auth consolidada, permissão no
-servidor anti-IDOR, cookie Secure/HttpOnly/SameSite, backup testado).
+## Teste
+
+Chromium headless clicando nos fluxos (criar orçamento → link → aprovar →
+agendar → campo com fotos/assinatura → concluir → comprovante; parcial +
+desfazer; alteração com texto; 8 rotas mobile 360 escuro sem overflow;
+800px modo computador com sidebar): **42/42 checks**. Prints `v4-*` em
+`screenshots/`.

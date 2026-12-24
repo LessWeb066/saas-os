@@ -1,792 +1,1469 @@
 "use strict";
-/* ClimaSul OS — protótipo navegável. Dados fictícios em memória.
-   Sem login, banco ou host real. Regras futuras: skill ui_seguranca_saas. */
+/* ClimaSul OS v3 — protótipo navegável com lógica corrigida.
+   Orçamento ≠ OS. Página do cliente isolada por token (#/o/<token>).
+   Tudo amarrado ao ID certo. Dinheiro em centavos. Datas ISO.
+   Sem login/banco/host real nesta fase: estado salvo no aparelho.
+   Regras de produção futuras: skill ui_seguranca_saas (servidor confere
+   dono/empresa/permissão, token hasheado, upload validado no servidor). */
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
-const brl=v=>v.toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
-const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const initials=n=>n.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase();
-/* Saudação pelo horário local do aparelho: 00–11h59 bom dia, 12–17h59 boa tarde, 18–23h59 boa noite */
-const saudacao=(d=new Date())=>{const h=d.getHours();return h<12?"Bom dia":h<18?"Boa tarde":"Boa noite"};
-const capitalizar=s=>s.charAt(0).toUpperCase()+s.slice(1);
-const dataHoje=(d=new Date())=>capitalizar(d.toLocaleDateString("pt-BR",{weekday:"long",day:"numeric",month:"long"}));
-const diaSemana=(offset=0)=>{const d=new Date();d.setDate(d.getDate()+offset);
-  return d.toLocaleDateString("pt-BR",{weekday:"long"})};
-/* Ordem cronológica da agenda: dia primeiro (hoje antes de amanhã), depois a hora */
-const ORDEM_DIA={hoje:0,"amanhã":1,sexta:2};
-const horaInicio=o=>{const m=String(o.hora).match(/\d+/);return m?+m[0]:99};
-const ordemCronologica=(a,b)=>((ORDEM_DIA[a.quando]??9)-(ORDEM_DIA[b.quando]??9))||horaInicio(a)-horaInicio(b);
-
-/* ---------- ícones SVG (sem emoji) ---------- */
-const I={
-  hoje:'<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/>',
-  nova:'<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
-  lista:'<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
-  detalhe:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/>',
-  campo:'<path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18v3h3l5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3 3.7-3.7Z"/>',
-  clientes:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5 6.5-5s5.7 1.6 6.5 5"/><path d="M16 5.2a3.5 3.5 0 0 1 0 5.9M17.8 15.3c2 .6 3.3 2.1 3.8 4.7"/>',
-  equip:'<path d="M12 2v20M4 6l16 12M20 6L4 18M12 2l-2 3m2-3 2 3M12 22l-2-3m2 3 2-3"/>',
-  financeiro:'<rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 10h19"/>',
-  agenda:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>',
-  cliente:'<path d="M10 14a5 5 0 0 0 7.1 0l2.4-2.4a5 5 0 0 0-7.1-7.1L11 5.9"/><path d="M14 10a5 5 0 0 0-7.1 0L4.5 12.4a5 5 0 0 0 7.1 7.1L13 18.1"/>',
-  config:'<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09c.24.76.9 1.4 1.66 1.51.6.09 1.2-.1 1.66-.51l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06c-.41.46-.6 1.06-.51 1.66.11.76.75 1.42 1.51 1.66H21a2 2 0 1 1 0 4h-.09c-.76.24-1.4.9-1.51 1.66Z"/>',
-  comprovante:'<path d="M6 2h12v20l-3-2-3 2-3-2-3 2Z"/><path d="M9 7h6M9 11h6M9 15h4"/>',
-  mais:'<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
-  sol:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
-  lua:'<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>',
-  check:'<path d="m4 12.5 5 5L20 6.5"/>',
-  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
-  alert:'<path d="M12 3 2.5 20h19Z"/><path d="M12 10v4.5M12 17.5h.01"/>',
-  money:'<circle cx="12" cy="12" r="9"/><path d="M12 6.5v11M15 8.8c-.6-1-1.7-1.5-3-1.5-1.8 0-3 .9-3 2.2 0 3 6.2 1.6 6.2 4.3 0 1.3-1.4 2.2-3.2 2.2-1.4 0-2.6-.6-3.2-1.7"/>',
-  camera:'<path d="M4 8h3l2-2.5h6L17 8h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13.5" r="3.5"/>',
-  arrow:'<path d="M5 12h14m-6-6 6 6-6 6"/>',
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const norm=s=>String(s??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+const brl=cent=>(cent/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+const uid=p=>p+"_"+Math.random().toString(36).slice(2,9);
+const token=()=>{const a=new Uint8Array(18);crypto.getRandomValues(a);return [...a].map(b=>b.toString(16).padStart(2,"0")).join("")};
+const hojeISO=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
+const addDias=(iso,n)=>{const d=new Date(iso+"T12:00:00");d.setDate(d.getDate()+n);return d.toISOString().slice(0,10)};
+const fmtData=iso=>iso?new Date(iso+"T12:00:00").toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric"}):"—";
+const fmtDataCurta=iso=>iso?new Date(iso+"T12:00:00").toLocaleDateString("pt-BR",{weekday:"short",day:"2-digit",month:"2-digit"}):"—";
+const diasEntre=(a,b)=>Math.round((new Date(b+"T12:00:00")-new Date(a+"T12:00:00"))/86400000);
+const soDigitos=s=>String(s??"").replace(/\D/g,"");
+const fmtFone=s=>{const d=soDigitos(s);if(d.length===11)return `(${d.slice(0,2)}) ${d.slice(2,7)}-${d.slice(7)}`;
+  if(d.length===10)return `(${d.slice(0,2)}) ${d.slice(2,6)}-${d.slice(6)}`;return s||"—"};
+const waLink=(fone,texto)=>{let d=soDigitos(fone);if(d.length===10||d.length===11)d="55"+d;
+  return "https://wa.me/"+d+"?text="+encodeURIComponent(texto)};
+/* Parser de moeda em centavos: aceita 289,90 · 289.90 · 1.190,00 · 1190 · R$ 49,90 */
+function parseMoney(s){
+  if(s==null)return null;let t=String(s).trim().replace(/R\$\s?/g,"").replace(/\s/g,"");
+  if(!t||t.startsWith("-"))return null;
+  if(/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(t))t=t.replace(/\./g,"").replace(",",".");
+  else if(/^\d+,\d{1,2}$/.test(t))t=t.replace(",",".");
+  else if(/^\d+\.\d{1,2}$/.test(t))t=t;
+  else if(/^\d+$/.test(t))t=t;
+  else return null;
+  const v=Math.round(parseFloat(t)*100);
+  return Number.isFinite(v)&&v>=0?v:null;
+}
+const icons={
+  hoje:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>',
+  orc:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>',
+  os:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18v3h3l5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3 3.7-3.7z"/></svg>',
+  agenda:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+  clientes:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.4-5 6.5-5s5.7 1.6 6.5 5M16 5.2a3.5 3.5 0 0 1 0 6.1M17.8 15.3c2 .6 3.3 2.1 3.7 4.7"/></svg>',
+  fin:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/></svg>',
+  config:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>',
+  busca:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>',
+  sol:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M19.4 4.6l-1.8 1.8M6.4 17.6l-1.8 1.8"/></svg>',
+  lua:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>',
+  floco:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/></svg>'
 };
-const icon=(n,cls="")=>`<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n]||""}</svg>`;
+const STATUS_ORC={rascunho:["Rascunho","neutral"],enviado:["Aguardando aprovação","warn"],
+  visualizado:["Visualizado pelo cliente","warn"],aprovado:["Aprovado","ok"],
+  recusado:["Recusado","bad"],alteracao:["Alteração pedida","violet"],expirado:["Expirado","bad"]};
+const STATUS_OS={aberta:["Aberta · agendar","info"],agendada:["Agendada","info"],
+  em_execucao:["Em execução","violet"],aguardando_peca:["Aguardando peça","warn"],
+  concluida:["Concluída","ok"],cancelada:["Cancelada","bad"]};
+const chip=(map,st)=>{const[s,c]=map[st]||[st,"neutral"];return `<span class="chip ${c}">${esc(s)}</span>`};
+const CHECKLISTS={
+  "Higienização":["Desligar e proteger o ambiente","Foto do antes registrada","Limpeza de filtros e serpentina","Desobstrução do dreno","Foto do depois registrada","Testar funcionamento com o cliente"],
+  "Instalação":["Conferir local e suporte","Foto do antes registrada","Fixação e nivelamento","Vácuo e teste de vazamento","Foto do depois registrada","Testar e explicar o controle ao cliente"],
+  "Manutenção preventiva":["Foto do antes registrada","Limpeza de filtros","Medição de corrente e temperatura","Verificação do dreno","Foto do depois registrada","Testar funcionamento com o cliente"],
+  "Reparo / troca de peça":["Diagnóstico confirmado com o cliente","Foto do antes registrada","Troca da peça","Teste completo do equipamento","Foto do depois registrada","Explicar garantia da peça ao cliente"],
+  "Recarga de gás":["Procurar vazamento antes de recarregar","Foto do antes registrada","Recarga na quantidade do fabricante","Medição de pressão e temperatura","Foto do depois registrada","Testar funcionamento com o cliente"]
+};
+const SERVICOS=Object.keys(CHECKLISTS);
 
-/* ---------- navegação: 12 telas ---------- */
-const SCREENS=[
-  {id:"hoje",label:"Hoje",icon:"hoje",group:"Menu"},
-  {id:"nova",label:"Nova OS / orçamento",icon:"nova",group:"Menu"},
-  {id:"lista",label:"Ordens de serviço",icon:"lista",group:"Menu"},
-  {id:"agenda",label:"Agenda",icon:"agenda",group:"Menu"},
-  {id:"detalhe",label:"Detalhe da OS",icon:"detalhe",group:"Operação"},
-  {id:"campo",label:"Execução em campo",icon:"campo",group:"Operação"},
-  {id:"clientes",label:"Clientes",icon:"clientes",group:"Operação"},
-  {id:"equipamento",label:"Equipamento",icon:"equip",group:"Operação"},
-  {id:"financeiro",label:"Financeiro",icon:"financeiro",group:"Gestão"},
-  {id:"publica",label:"Página do cliente",icon:"cliente",group:"Gestão"},
-  {id:"comprovante",label:"Comprovante",icon:"comprovante",group:"Gestão"},
-  {id:"config",label:"Configurações",icon:"config",group:"Gestão"},
+/* ---------------- estado ---------------- */
+const LS_KEY="climasul-os-v3";
+function seed(){
+  const h=hojeISO();
+  const cli=[
+    {id:"cli_padaria",nome:"Padaria Trigo Bom",fone:"47991234567",endereco:"Rua das Flores, 120 — Centro, Camboriú/SC"},
+    {id:"cli_cond",nome:"Condomínio Atlântico",fone:"47992345678",endereco:"Av. Atlântica, 900 — Tabuleiro, Camboriú/SC"},
+    {id:"cli_joao",nome:"João Pereira",fone:"47993456789",endereco:"Rua Ipê, 45 — Areias, Camboriú/SC"},
+    {id:"cli_mercado",nome:"Mercado Boa Praça",fone:"47994567890",endereco:"Praça Central, 10 — Centro, Camboriú/SC"},
+    {id:"cli_clinica",nome:"Clínica Sorriso",fone:"47995678901",endereco:"Rua XV de Novembro, 300 — Centro, Camboriú/SC"},
+    {id:"cli_resid",nome:"Residencial Atlântico",fone:"47996789012",endereco:"Rua Beira Rio, 77 — Centro, Camboriú/SC"}
+  ];
+  const eq=[
+    {id:"eq_padaria",clienteId:"cli_padaria",descricao:"Split 18.000 BTUs · Daikin",local:"Salão"},
+    {id:"eq_cond",clienteId:"cli_cond",descricao:"Split 12.000 BTUs · LG Dual",local:"Portaria"},
+    {id:"eq_joao",clienteId:"cli_joao",descricao:"Split 9.000 BTUs · Samsung",local:"Quarto"},
+    {id:"eq_mercado",clienteId:"cli_mercado",descricao:"Split 24.000 BTUs · Midea",local:"Estoque"},
+    {id:"eq_clinica",clienteId:"cli_clinica",descricao:"Split 18.000 BTUs · Fujitsu",local:"Recepção"},
+    {id:"eq_resid",clienteId:"cli_resid",descricao:"Split 12.000 BTUs · Gree",local:"Salão de festas"}
+  ];
+  const hist=(...ev)=>ev.map(([data,texto])=>({data,texto}));
+  const orc=[
+    {id:"orc_1042",numero:1042,clienteId:"cli_padaria",equipamentoId:"eq_padaria",servico:"Higienização",
+     descricao:"Ar com cheiro forte e pingando no salão.",itens:[{desc:"Higienização completa",qtd:1,valorCent:28990},{desc:"Deslocamento",qtd:1,valorCent:10000}],
+     descontoCent:0,status:"enviado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
+     criadoEm:addDias(h,-1),enviadoEm:addDias(h,-1),historico:hist([addDias(h,-1),"Orçamento criado"],[""+addDias(h,-1),"Enviado ao cliente no WhatsApp"])},
+    {id:"orc_1041",numero:1041,clienteId:"cli_cond",equipamentoId:"eq_cond",servico:"Reparo / troca de peça",
+     descricao:"Dreno pingando na portaria.",itens:[{desc:"Desobstrução e reparo do dreno",qtd:1,valorCent:24990}],
+     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
+     criadoEm:addDias(h,-2),enviadoEm:addDias(h,-2),historico:hist([addDias(h,-2),"Orçamento criado"],[addDias(h,-2),"Aprovado pelo cliente"])},
+    {id:"orc_1040",numero:1040,clienteId:"cli_joao",equipamentoId:"eq_joao",servico:"Higienização",
+     descricao:"Higienização + verificação de gás.",itens:[{desc:"Higienização completa",qtd:1,valorCent:24990},{desc:"Verificação e complemento de gás",qtd:1,valorCent:20000}],
+     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
+     criadoEm:addDias(h,-3),enviadoEm:addDias(h,-3),historico:hist([addDias(h,-3),"Orçamento criado"],[addDias(h,-3),"Aprovado pelo cliente"])},
+    {id:"orc_1038",numero:1038,clienteId:"cli_mercado",equipamentoId:"eq_mercado",servico:"Reparo / troca de peça",
+     descricao:"Placa inverter queimada.",itens:[{desc:"Placa inverter Midea",qtd:1,valorCent:89000},{desc:"Mão de obra",qtd:1,valorCent:30000}],
+     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
+     criadoEm:addDias(h,-6),enviadoEm:addDias(h,-6),historico:hist([addDias(h,-6),"Orçamento criado"],[addDias(h,-6),"Aprovado pelo cliente"])},
+    {id:"orc_1035",numero:1035,clienteId:"cli_clinica",equipamentoId:"eq_clinica",servico:"Manutenção preventiva",
+     descricao:"Preventiva semestral.",itens:[{desc:"Manutenção preventiva completa",qtd:1,valorCent:64000}],
+     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
+     criadoEm:addDias(h,-11),enviadoEm:addDias(h,-11),historico:hist([addDias(h,-11),"Orçamento criado"],[addDias(h,-11),"Aprovado pelo cliente"])},
+    {id:"orc_1031",numero:1031,clienteId:"cli_resid",equipamentoId:"eq_resid",servico:"Reparo / troca de peça",
+     descricao:"Retorno de garantia: voltou a pingar.",itens:[{desc:"Retorno de garantia (sem custo)",qtd:1,valorCent:0}],
+     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
+     criadoEm:addDias(h,-1),enviadoEm:addDias(h,-1),historico:hist([addDias(h,-1),"Retorno de garantia aberto"])}
+  ];
+  const execVazia=()=>({checklist:{},fotoAntes:null,fotoDepois:null,assinatura:null,clienteAusente:false,ausenteMotivo:"",observacoes:""});
+  const ord=[
+    {id:"os_1041",numero:1041,orcamentoId:"orc_1041",clienteId:"cli_cond",equipamentoId:"eq_cond",servico:"Reparo / troca de peça",
+     valorCent:24990,status:"agendada",agendamento:{data:h,janela:"15h–17h",tecnico:"Rafael"},
+     pagamentos:[],vencimento:null,garantiaDias:90,execucao:execVazia(),concluidaEm:null,
+     historico:hist([addDias(h,-2),"OS aberta a partir do orçamento aprovado"],[h,"Agendada para hoje, 15h–17h (Rafael)"])},
+    {id:"os_1040",numero:1040,orcamentoId:"orc_1040",clienteId:"cli_joao",equipamentoId:"eq_joao",servico:"Higienização",
+     valorCent:44990,status:"em_execucao",agendamento:{data:h,janela:"13h–15h",tecnico:"Marcos"},
+     pagamentos:[],vencimento:null,garantiaDias:90,execucao:execVazia(),concluidaEm:null,
+     historico:hist([addDias(h,-3),"OS aberta a partir do orçamento aprovado"],[h,"Execução iniciada"])},
+    {id:"os_1038",numero:1038,orcamentoId:"orc_1038",clienteId:"cli_mercado",equipamentoId:"eq_mercado",servico:"Reparo / troca de peça",
+     valorCent:119000,status:"aguardando_peca",agendamento:{data:addDias(h,2),janela:"09h–11h",tecnico:"Marcos"},
+     pagamentos:[{id:uid("pag"),valorCent:40000,forma:"Pix (sinal)",data:addDias(h,-5)}],vencimento:null,garantiaDias:90,
+     execucao:execVazia(),concluidaEm:null,pecaNota:"Placa inverter — chega em 2 dias",
+     historico:hist([addDias(h,-6),"OS aberta a partir do orçamento aprovado"],[addDias(h,-5),"Sinal de R$ 400,00 recebido"],[addDias(h,-4),"Aguardando peça: placa inverter"])},
+    {id:"os_1035",numero:1035,orcamentoId:"orc_1035",clienteId:"cli_clinica",equipamentoId:"eq_clinica",servico:"Manutenção preventiva",
+     valorCent:64000,status:"concluida",agendamento:{data:addDias(h,-9),janela:"09h–11h",tecnico:"Marcos"},
+     pagamentos:[],vencimento:addDias(h,-2),garantiaDias:90,execucao:execVazia(),concluidaEm:addDias(h,-9),
+     historico:hist([addDias(h,-11),"OS aberta a partir do orçamento aprovado"],[addDias(h,-9),"Serviço concluído e assinado pelo cliente"])},
+    {id:"os_1031",numero:1031,orcamentoId:"orc_1031",clienteId:"cli_resid",equipamentoId:"eq_resid",servico:"Reparo / troca de peça",
+     valorCent:0,status:"agendada",agendamento:{data:addDias(h,1),janela:"09h–11h",tecnico:"Marcos"},
+     pagamentos:[],vencimento:null,garantiaDias:90,execucao:execVazia(),concluidaEm:null,
+     historico:hist([addDias(h,-1),"Retorno de garantia agendado"])}
+  ];
+  return {versao:3,clientes:cli,equipamentos:eq,orcamentos:orc,ordens:ord,
+    seqOrc:1043,seqOs:1042,
+    config:{empresa:"ClimaSul OS",cidade:"Camboriú/SC",dono:"Marcos Almeida",whatsEmpresa:"47999887766",
+      pix:"financeiro@climasul.example",garantiaPadrao:90,tecnicos:["Marcos","Rafael"]}};
+}
+let state;
+try{const raw=localStorage.getItem(LS_KEY);state=raw?JSON.parse(raw):seed();
+  if(!state||state.versao!==3)state=seed();}catch(e){state=seed();}
+function save(){try{localStorage.setItem(LS_KEY,JSON.stringify(state))}catch(e){}}
+save();
+const cliente=id=>state.clientes.find(c=>c.id===id);
+const equip=id=>state.equipamentos.find(e=>e.id===id);
+const orcById=id=>state.orcamentos.find(o=>o.id===id);
+const osById=id=>state.ordens.find(o=>o.id===id);
+const totalOrc=o=>Math.max(0,o.itens.reduce((s,i)=>s+i.qtd*i.valorCent,0)-(o.descontoCent||0));
+const pagoOs=os=>os.pagamentos.reduce((s,p)=>s+p.valorCent,0);
+const saldoOs=os=>Math.max(0,os.valorCent-pagoOs(os));
+/* dívida real: só OS concluída (ou vencida) com saldo. Orçamento e serviço futuro não são dívida. */
+const ehDivida=os=>os.status!=="cancelada"&&saldoOs(os)>0&&(os.status==="concluida"||(os.vencimento&&os.vencimento<hojeISO()));
+const initials=n=>n.split(/\s+/).filter(Boolean).slice(0,2).map(p=>p[0]).join("").toUpperCase();
+function registrar(obj,texto){obj.historico.push({data:hojeISO(),texto})}
+
+/* ---------------- tema ---------------- */
+function temaAtual(){
+  const t=document.documentElement.dataset.theme;
+  if(t==="light"||t==="dark")return t;
+  return matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
+}
+function alternarTema(){
+  const novo=temaAtual()==="dark"?"light":"dark";
+  document.documentElement.dataset.theme=novo;
+  try{localStorage.setItem("climasul-tema",novo)}catch(e){}
+  render();
+}
+
+/* ---------------- modal / toast com desfazer ---------------- */
+let modalCleanup=null;
+function fecharModal(){if(modalCleanup)modalCleanup();modalCleanup=null;$("#modal-root").innerHTML=""}
+function abrirModal(html){
+  fecharModal();
+  const root=$("#modal-root");
+  root.innerHTML=`<div class="modal-back"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+  const back=$(".modal-back",root),box=$(".modal",root);
+  const antes=document.activeElement;
+  const focaveis=()=>$$("button,input,select,textarea,a[href]",box).filter(el=>!el.disabled);
+  const onKey=e=>{
+    if(e.key==="Escape"){e.preventDefault();fecharModal()}
+    if(e.key==="Tab"){const f=focaveis();if(!f.length)return;
+      const first=f[0],last=f[f.length-1];
+      if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}
+      else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}
+  };
+  back.addEventListener("mousedown",e=>{if(e.target===back)fecharModal()});
+  document.addEventListener("keydown",onKey);
+  modalCleanup=()=>{document.removeEventListener("keydown",onKey);
+    if(antes&&antes.focus)antes.focus()};
+  const f=focaveis();(f.find(el=>el.tagName==="INPUT"||el.tagName==="TEXTAREA")||f[0])?.focus();
+  return box;
+}
+function confirmar({titulo,texto,confirmarLabel="Confirmar",perigo=false,campo=null}){
+  return new Promise(resolve=>{
+    const box=abrirModal(`
+      <h2>${esc(titulo)}</h2>
+      ${texto?`<p class="muted">${esc(texto)}</p>`:""}
+      ${campo?`<div class="field"><label for="modal-campo">${esc(campo.label)}</label>
+        ${campo.tipo==="textarea"
+          ?`<textarea id="modal-campo" placeholder="${esc(campo.placeholder||"")}"></textarea>`
+          :`<input id="modal-campo" inputmode="${esc(campo.inputmode||"text")}" placeholder="${esc(campo.placeholder||"")}" value="${esc(campo.valor||"")}">`}
+        ${campo.hint?`<span class="hint">${esc(campo.hint)}</span>`:""}
+        <span class="error" id="modal-erro" hidden></span></div>`:""}
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn ghost" data-act="cancelar">Voltar</button>
+        <button class="btn ${perigo?"danger-solid":""}" data-act="ok">${esc(confirmarLabel)}</button>
+      </div>`);
+    $("[data-act=cancelar]",box).onclick=()=>{fecharModal();resolve(null)};
+    $("[data-act=ok]",box).onclick=()=>{
+      let valor=true;
+      if(campo){valor=$("#modal-campo",box).value.trim();
+        if(campo.obrigatorio&&!valor){const e=$("#modal-erro",box);
+          e.textContent=campo.erro||"Preencha este campo.";e.hidden=false;$("#modal-campo",box).focus();return}
+        if(campo.validar){const erro=campo.validar(valor);
+          if(erro){const e=$("#modal-erro",box);e.textContent=erro;e.hidden=false;return}}}
+      fecharModal();resolve(valor);
+    };
+  });
+}
+function toast(msg,desfazer){
+  const root=$("#toast-root");
+  const el=document.createElement("div");el.className="toast";
+  const span=document.createElement("span");span.textContent=msg;span.style.flex="1";
+  el.appendChild(span);
+  let timer=setTimeout(()=>el.remove(),desfazer?9000:4500);
+  if(desfazer){const b=document.createElement("button");b.textContent="Desfazer";
+    b.onclick=()=>{clearTimeout(timer);desfazer();el.remove()};el.appendChild(b)}
+  while(root.children.length>=2)root.firstChild.remove();
+  root.appendChild(el);
+}
+const snapshot=()=>JSON.stringify(state);
+function restaurar(snap){state=JSON.parse(snap);save();render()}
+
+/* ---------------- shell ---------------- */
+const NAV=[
+  ["hoje","Hoje","hoje"],["orcamentos","Orçamentos","orc"],["ordens","Ordens de serviço","os"],
+  ["agenda","Agenda","agenda"],["clientes","Clientes","clientes"],
+  ["financeiro","Financeiro","fin"],["config","Configurações","config"]
 ];
-
-/* ---------- dados fictícios ---------- */
-const STATUS={
-  aguardando:{label:"Aguardando aprovação",chip:"chip-amber",color:"var(--amber)"},
-  agendada:{label:"Agendada",chip:"chip-blue",color:"var(--accent)"},
-  execucao:{label:"Em execução",chip:"chip-violet",color:"var(--violet)"},
-  peca:{label:"Aguardando peça",chip:"chip-red",color:"var(--red)"},
-  concluida:{label:"Concluída",chip:"chip-green",color:"var(--primary)"},
-  cancelada:{label:"Cancelada",chip:"chip-gray",color:"var(--faint)"},
-};
-let seq=1043;
-const state={
-  screen:"hoje", selected:1040, filter:"todas", query:"",
-  os:[
-    {id:1042,cliente:"Padaria Trigo Bom",bairro:"Centro",equip:"Split 18.000 BTUs · Daikin",servico:"Higienização completa",status:"aguardando",quando:"sem resposta há 1 dia",hora:"—",valor:389.90,pago:0,tecnico:"Marcos",garantia:"90 dias",hist:[["Orçamento criado","ontem, 15h20"],["Link enviado no WhatsApp","ontem, 15h24"]]},
-    {id:1041,cliente:"Condomínio Atlântico",bairro:"Tabuleiro",equip:"Split 12.000 BTUs · LG Dual",servico:"Dreno pingando",status:"agendada",quando:"hoje",hora:"15h–17h",valor:249.90,pago:0,tecnico:"Rafael",garantia:"90 dias",hist:[["Orçamento aprovado pelo link","ontem, 18h02"],["Visita agendada","ontem, 18h05"]]},
-    {id:1040,cliente:"João Pereira",bairro:"Areias",equip:"Split 9.000 BTUs · Samsung",servico:"Higienização + gás",status:"execucao",quando:"hoje",hora:"13h–15h",valor:449.90,pago:0,tecnico:"Marcos",garantia:"90 dias",hist:[["Orçamento aprovado pelo link","hoje, 08h41"],["Técnico a caminho","hoje, 12h52"],["Execução iniciada","hoje, 13h07"]]},
-    {id:1038,cliente:"Mercado Boa Praça",bairro:"Centro",equip:"Split 24.000 BTUs · Midea",servico:"Troca da placa inverter",status:"peca",quando:"peça chega sexta",hora:"—",valor:1190.00,pago:400,tecnico:"Rafael",garantia:"6 meses",hist:[["Diagnóstico feito","segunda, 10h15"],["Placa encomendada","segunda, 11h02"],["Sinal recebido","segunda, 11h30"]]},
-    {id:1035,cliente:"Clínica Sorriso",bairro:"Centro",equip:"Split 18.000 BTUs · Fujitsu",servico:"Manutenção preventiva",status:"concluida",quando:"há 9 dias",hora:"09h–11h",valor:640.00,pago:0,tecnico:"Marcos",garantia:"90 dias",hist:[["Serviço concluído e assinado","há 9 dias"],["Comprovante enviado","há 9 dias"]]},
-    {id:1031,cliente:"Residencial Atlântico",bairro:"Tabuleiro",equip:"Split 12.000 BTUs · Gree",servico:"Retorno de garantia",status:"agendada",quando:"amanhã",hora:"09h–11h",valor:0,pago:0,tecnico:"Marcos",garantia:"dentro da garantia",hist:[["Cliente relatou ruído novo","hoje, 09h12"],["Retorno agendado sem custo","hoje, 09h20"]]},
-    {id:1029,cliente:"Escritório Vetor",bairro:"Centro",equip:"Split 18.000 BTUs · Daikin",servico:"Instalação",status:"concluida",quando:"há 12 dias",hora:"08h–12h",valor:1490.00,pago:1490,tecnico:"Rafael",garantia:"1 ano",hist:[["Instalação concluída","há 12 dias"],["Pago no Pix","há 12 dias"]]},
-  ],
-  checklist:[
-    {label:"Desligar disjuntor e testar ausência de tensão",done:true},
-    {label:"Foto do equipamento antes do serviço",done:false},
-    {label:"Limpar filtros e serpentina",done:false},
-    {label:"Conferir dreno e vazamento",done:false},
-    {label:"Testar gelar por 10 minutos",done:false},
-    {label:"Foto depois + área limpa",done:false},
-  ],
-  signed:false, photos:{antes:null,depois:null},
-  config:{empresa:"ClimaSul Assistência",cidade:"Camboriú / SC",whats:"(47) 90000-0000",validade:"7 dias"},
-};
-const byId=id=>state.os.find(o=>o.id===id);
-const chip=s=>`<span class="chip ${STATUS[s].chip}"><span class="dot"></span>${STATUS[s].label}</span>`;
-const pendente=o=>Math.max(0,o.valor-o.pago);
-
-let toastTimer;
-function toast(msg){const t=$("#toast");t.textContent=msg;t.hidden=false;
-  clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.hidden=true,3400);}
-
-/* ---------- tema ---------- */
-function setTheme(t,announce){
-  document.documentElement.dataset.theme=t;
-  try{localStorage.setItem("climasul-tema",t)}catch(e){}
-  $$("[data-set-theme]").forEach(b=>b.classList.toggle("on",b.dataset.setTheme===t));
-  $("#theme-toggle").innerHTML=icon(t==="dark"?"sol":"lua");
-  $("#theme-toggle").setAttribute("aria-label",t==="dark"?"Mudar para tema claro":"Mudar para tema escuro");
-  if(announce)toast(t==="dark"?"Tema escuro ligado.":"Tema claro ligado.");
+function shell(conteudo,rotaAtual){
+  const aguardando=state.orcamentos.filter(o=>o.status==="enviado"||o.status==="visualizado").length;
+  const cfg=state.config;
+  return `<div class="shell">
+  <aside class="sidebar">
+    <div class="logo"><div class="logo-mark">${icons.floco}</div>
+      <div><b>${esc(cfg.empresa)}</b><span>Climatização · ${esc(cfg.cidade)}</span></div></div>
+    <nav aria-label="Principal">
+    ${NAV.map(([rota,label,ic])=>`<a class="nav-item ${rotaAtual===rota?"active":""}" href="#/${rota}">${icons[ic]}${label}
+      ${rota==="orcamentos"&&aguardando?`<span class="nav-badge" aria-label="${aguardando} aguardando aprovação">${aguardando}</span>`:""}</a>`).join("")}
+    </nav>
+    <div class="sidebar-foot"><div class="user-chip"><div class="avatar">${esc(initials(cfg.dono))}</div>
+      <div><b class="small">${esc(cfg.dono)}</b><div class="faint small">Dono · dados de demonstração</div></div></div></div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <form class="search" id="busca-form" role="search">${icons.busca}
+        <input id="busca" type="search" placeholder="Buscar cliente, OS ou orçamento…" aria-label="Buscar" enterkeyhint="search"></form>
+      <div class="spacer"></div>
+      <button class="icon-btn" id="btn-tema" aria-label="Alternar tema claro/escuro">${temaAtual()==="dark"?icons.sol:icons.lua}</button>
+      <a class="btn" href="#/novo-orcamento">+ <span class="btn-label">Novo orçamento</span></a>
+    </header>
+    <main class="screen">${conteudo}</main>
+  </div>
+  <nav class="bottomnav" aria-label="Principal">
+    ${[["hoje","Hoje","hoje"],["orcamentos","Orçamentos","orc"],["ordens","Ordens","os"],["agenda","Agenda","agenda"],["financeiro","Financeiro","fin"]]
+      .map(([rota,label,ic])=>`<a href="#/${rota}" class="${rotaAtual===rota?"active":""}">${icons[ic]}${label}</a>`).join("")}
+  </nav></div>`;
 }
-$$("[data-set-theme]").forEach(b=>b.addEventListener("click",()=>setTheme(b.dataset.setTheme,true)));
-$("#theme-toggle").addEventListener("click",()=>setTheme(document.documentElement.dataset.theme==="dark"?"light":"dark",true));
-setTheme(document.documentElement.dataset.theme||"light",false);
-
-/* ---------- navegação ---------- */
-function navHTML(){
-  let html="",group="";
-  for(const s of SCREENS){
-    if(s.group!==group){group=s.group;html+=`<div class="nav-label">${group}</div>`}
-    const badge=s.id==="lista"&&state.os.some(o=>o.status==="aguardando")
-      ?`<span class="nav-badge">${state.os.filter(o=>o.status==="aguardando").length}</span>`:"";
-    html+=`<button type="button" class="nav-item ${state.screen===s.id?"active":""}" data-go="${s.id}" ${state.screen===s.id?'aria-current="page"':""}>${icon(s.icon)}${s.label}${badge}</button>`;
-  }
-  return html;
-}
-function bottomHTML(){
-  const main=["hoje","lista","agenda","financeiro"];
-  return main.map(id=>{const s=SCREENS.find(x=>x.id===id);
-    return `<button type="button" class="bottom-item ${state.screen===id?"active":""}" data-go="${id}">${icon(s.icon)}${s.label.split(" ")[0]}</button>`}).join("")
-    +`<button type="button" class="bottom-item" id="bottom-more">${icon("mais")}Mais</button>`;
-}
-function renderNav(){
-  $("#nav").innerHTML=navHTML();
-  $("#bottom-nav").innerHTML=bottomHTML();
-  $("#sheet-grid").innerHTML=SCREENS.map(s=>
-    `<button type="button" class="sheet-item ${state.screen===s.id?"active":""}" data-go="${s.id}">${icon(s.icon)}${s.label}</button>`).join("");
-  $$("[data-go]").forEach(b=>b.addEventListener("click",()=>go(b.dataset.go)));
-  const more=$("#bottom-more");
-  if(more)more.addEventListener("click",()=>{$("#sheet-backdrop").hidden=false});
-}
-$("#sheet-close").addEventListener("click",()=>$("#sheet-backdrop").hidden=true);
-$("#sheet-backdrop").addEventListener("click",e=>{if(e.target.id==="sheet-backdrop")e.target.hidden=true});
-$("#btn-new").addEventListener("click",()=>go("nova"));
-document.addEventListener("keydown",e=>{
-  if(e.key==="/"&&!/input|textarea|select/i.test(document.activeElement.tagName)){
-    e.preventDefault();$("#global-search").focus();}
-  if(e.key==="Escape")$("#sheet-backdrop").hidden=true;
-});
-$("#global-search").addEventListener("input",e=>{
-  state.query=e.target.value.trim().toLowerCase();
-  if(state.screen!=="lista")go("lista",false);else render();
-});
-function go(screen,scroll=true){
-  state.screen=screen;$("#sheet-backdrop").hidden=true;render();
-  if(scroll)window.scrollTo({top:0});
-}
-function openOS(id,screen="detalhe"){state.selected=id;go(screen)}
-
-/* ---------- peças compartilhadas ---------- */
-const head=(title,sub,action="")=>`
-  <div class="page-head"><div><h1>${title}</h1><p>${sub}</p></div><div class="spacer"></div>${action}</div>`;
-function osTable(list,emptyTitle="Nenhuma OS aqui"){
-  if(!list.length)return `<div class="empty"><strong>${emptyTitle}</strong>Quando tiver, aparece nesta lista.</div>`;
-  return `<div class="table-wrap"><table>
-    <thead><tr><th>OS</th><th>Cliente</th><th>Serviço</th><th>Quando</th><th>Status</th><th class="num">Valor</th></tr></thead>
-    <tbody>${list.map(o=>`<tr class="clickable" data-open="${o.id}" tabindex="0" aria-label="Abrir OS ${o.id} de ${esc(o.cliente)}">
-      <td><span class="os-id">#${o.id}</span></td>
-      <td><div class="client-cell"><span class="avatar">${initials(o.cliente)}</span>
-        <span><span class="cell-main">${esc(o.cliente)}</span><span class="cell-sub">${esc(o.bairro)}</span></span></div></td>
-      <td><span class="cell-main">${esc(o.servico)}</span><span class="cell-sub">${esc(o.equip)}</span></td>
-      <td><span class="cell-main">${esc(o.quando)}</span><span class="cell-sub">${esc(o.hora)}</span></td>
-      <td>${chip(o.status)}</td>
-      <td class="num"><span class="price">${o.valor?brl(o.valor):"Sem custo"}</span></td>
-    </tr>`).join("")}</tbody></table></div>`;
-}
-function bindOpen(root=document){
-  $$("[data-open]",root).forEach(el=>{
-    el.addEventListener("click",()=>openOS(+el.dataset.open,el.dataset.openTo||"detalhe"));
-    el.addEventListener("keydown",e=>{if(e.key==="Enter")openOS(+el.dataset.open,el.dataset.openTo||"detalhe")});
-  });
-}
-
-/* ---------- 1. Hoje (dashboard) ---------- */
-function screenHoje(){
-  const hoje=state.os.filter(o=>o.quando==="hoje");
-  const aguardando=state.os.filter(o=>o.status==="aguardando");
-  const receber=state.os.reduce((a,o)=>a+pendente(o),0);
-  const devendo=state.os.filter(o=>pendente(o)>0).length;
-  const semana=[["Seg",3],["Ter",5],["Qua",4],["Qui",6],["Sex",7],["Sáb",4],["Hoje",hoje.length+2]];
-  const max=Math.max(...semana.map(d=>d[1]));
-  const counts=Object.keys(STATUS).map(k=>[k,state.os.filter(o=>o.status===k).length]).filter(([,n])=>n>0);
-  const total=state.os.length;let acc=0;
-  const donut=counts.map(([k,n])=>{
-    const frac=n/total,off=acc;acc+=frac;
-    return `<circle cx="74" cy="74" r="58" fill="none" stroke="${STATUS[k].color}" stroke-width="17"
-      stroke-dasharray="${Math.max(0,frac*364.4-3)} 364.4" stroke-dashoffset="${-off*364.4}"/>`}).join("");
-  const agenda=state.os.filter(o=>["hoje","amanhã"].includes(o.quando)&&o.status!=="concluida")
-    .sort(ordemCronologica);
-  return `
-  ${head(`${saudacao()}, Marcos`,`${dataHoje()} · pendências do dia, sem caçar no WhatsApp.`,
-    `<button class="btn btn-ghost" data-go2="agenda">${icon("agenda")}Ver agenda</button>`)}
-  <section class="metrics" aria-label="Resumo">
-    <div class="card metric"><div class="metric-top"><span class="metric-icon mi-green">${icon("lista")}</span>
-      <span class="metric-label">OS de hoje</span><span class="delta delta-up">+2 vs ontem</span></div>
-      <div class="metric-value">${hoje.length}</div><div class="metric-note">${state.os.filter(o=>o.status==="execucao").length} em execução agora</div></div>
-    <div class="card metric"><div class="metric-top"><span class="metric-icon mi-amber">${icon("clock")}</span>
-      <span class="metric-label">Aguardando aprovação</span><span class="delta delta-warn">cobrar</span></div>
-      <div class="metric-value">${aguardando.length}</div><div class="metric-note">orçamentos enviados no WhatsApp</div></div>
-    <div class="card metric"><div class="metric-top"><span class="metric-icon mi-blue">${icon("money")}</span>
-      <span class="metric-label">A receber</span></div>
-      <div class="metric-value">${brl(receber)}</div><div class="metric-note">${devendo} clientes devendo</div></div>
-    <div class="card metric"><div class="metric-top"><span class="metric-icon mi-violet">${icon("equip")}</span>
-      <span class="metric-label">Retornos vencendo</span></div>
-      <div class="metric-value">2</div><div class="metric-note">garantia / manutenção preventiva</div></div>
-  </section>
-
-  <section class="dash-grid">
-    <div class="card">
-      <div class="card-head"><div><h2>Serviços por dia</h2><p class="card-sub">Últimos 7 dias · concluídos e agendados</p></div>
-        <div class="spacer"></div><span class="chip chip-green"><span class="dot"></span>Semana boa</span></div>
-      <div class="chart" role="img" aria-label="Gráfico de barras: ${semana.map(d=>d[0]+" "+d[1]).join(", ")}">
-        ${semana.map(([d,n],i)=>`<div class="bar-col"><span class="bar-val">${n}</span>
-          <div class="bar ${i===semana.length-1?"today":""}" style="height:${Math.round(n/max*118)}px"></div>
-          <span class="bar-label">${d}</span></div>`).join("")}
-      </div>
-      <div class="chart-legend"><span><span class="sw" style="background:var(--primary)"></span>Hoje</span>
-        <span><span class="sw" style="background:var(--surface-3)"></span>Dias anteriores</span>
-        <span>Média: 4,7 serviços/dia</span></div>
-    </div>
-    <div class="card">
-      <div class="card-head"><div><h2>OS por status</h2><p class="card-sub">Todas as ordens abertas e recentes</p></div></div>
-      <div class="donut-wrap">
-        <div class="donut"><svg width="148" height="148" viewBox="0 0 148 148" aria-hidden="true">
-          <circle cx="74" cy="74" r="58" fill="none" stroke="var(--surface-2)" stroke-width="17"/>${donut}</svg>
-          <div class="donut-center"><strong>${total}</strong><small>ordens</small></div></div>
-        <div class="legend">${counts.map(([k,n])=>`<div class="legend-row">
-          <span class="sw" style="background:${STATUS[k].color}"></span>${STATUS[k].label}<b>${n}</b></div>`).join("")}</div>
-      </div>
-    </div>
-  </section>
-
-  <section class="dash-grid-2">
-    <div class="card">
-      <div class="card-head"><div><h2>Agenda de hoje e amanhã</h2><p class="card-sub">Janela de horário combinada com o cliente</p></div>
-        <div class="spacer"></div><button class="link-btn" data-go2="agenda">Ver agenda</button></div>
-      ${agenda.map(o=>`<div class="row-item">
-        <span class="time-chip">${esc(o.hora.split("–")[0])}<small>${esc(o.quando)}</small></span>
-        <div class="row-main"><strong>${esc(o.cliente)}</strong><small>${esc(o.servico)} · OS #${o.id} · ${esc(o.tecnico)}</small></div>
-        ${chip(o.status)}</div>`).join("")||`<div class="empty"><strong>Agenda livre</strong>Nenhuma visita marcada.</div>`}
-    </div>
-    <div class="card">
-      <div class="card-head"><div><h2>Precisa da sua atenção</h2><p class="card-sub">Ordenado pelo que trava dinheiro primeiro</p></div></div>
-      <div class="row-item"><div class="row-main"><strong>Orçamento #1042 sem resposta há 1 dia</strong>
-        <small>Padaria Trigo Bom · ${brl(389.90)}</small></div>
-        <button class="btn btn-ghost btn-sm" data-open="1042" data-open-to="publica">Ver página</button></div>
-      <div class="row-item"><div class="row-main"><strong>Aguardando peça: placa inverter</strong>
-        <small>OS #1038 · Mercado Boa Praça · chega sexta</small></div>
-        <button class="btn btn-ghost btn-sm" data-open="1038">Abrir</button></div>
-      <div class="row-item"><div class="row-main"><strong>Retorno de garantia amanhã</strong>
-        <small>OS #1031 · Residencial Atlântico · sem custo</small></div>
-        <button class="btn btn-ghost btn-sm" data-go2="equipamento">Equipamento</button></div>
-      <div class="row-item"><div class="row-main"><strong>Quem deve há mais tempo</strong>
-        <small>Clínica Sorriso · ${brl(640)} · 9 dias</small></div>
-        <button class="btn btn-ghost btn-sm" data-go2="financeiro">Cobrar</button></div>
-    </div>
-  </section>
-
-  <section class="card">
-    <div class="card-head"><div><h2>Ordens recentes</h2><p class="card-sub">Clique numa linha pra abrir o detalhe</p></div>
-      <div class="spacer"></div><button class="link-btn" data-go2="lista">Ver todas</button></div>
-    ${osTable(state.os.slice(0,5))}
-  </section>`;
-}
-
-/* ---------- 2. Nova OS / orçamento ---------- */
-function screenNova(){
-  return `
-  ${head("Nova OS / orçamento","Preenche o mínimo, envia o link e o cliente aprova no WhatsApp.")}
-  <form id="form-nova" novalidate>
-  <div class="form-grid">
-    <div class="card">
-      <div class="card-head"><div><h2>Cliente e serviço</h2><p class="card-sub">Erro aparece junto do campo, sem apagar o que você digitou</p></div></div>
-      <div class="two-col">
-        <div class="field"><label for="f-cliente">Cliente *</label>
-          <input id="f-cliente" name="cliente" autocomplete="name" placeholder="Ex.: Padaria Trigo Bom">
-          <p class="field-error" id="e-cliente">Informe o nome do cliente.</p></div>
-        <div class="field"><label for="f-bairro">Bairro</label>
-          <input id="f-bairro" name="bairro" placeholder="Ex.: Centro"></div>
-      </div>
-      <div class="two-col">
-        <div class="field"><label for="f-equip">Equipamento *</label>
-          <input id="f-equip" name="equip" placeholder="Ex.: Split 12.000 BTUs · LG">
-          <p class="field-error" id="e-equip">Informe o equipamento.</p></div>
-        <div class="field"><label for="f-servico">Serviço *</label>
-          <select id="f-servico" name="servico">
-            <option value="">Escolher…</option><option>Higienização completa</option>
-            <option>Manutenção preventiva</option><option>Instalação</option>
-            <option>Troca de peça</option><option>Visita / diagnóstico</option></select>
-          <p class="field-error" id="e-servico">Escolha o serviço.</p></div>
-      </div>
-      <div class="field"><label for="f-obs">Problema relatado</label>
-        <textarea id="f-obs" name="obs" placeholder="O que o cliente contou, do jeito que ele falou…"></textarea></div>
-      <div class="two-col">
-        <div class="field"><label for="f-quando">Quando</label>
-          <select id="f-quando" name="quando"><option>hoje</option><option>amanhã</option><option>sexta</option></select></div>
-        <div class="field"><label for="f-hora">Janela de horário</label>
-          <select id="f-hora" name="hora"><option>09h–11h</option><option>13h–15h</option><option>15h–17h</option></select></div>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-head"><div><h2>Valores</h2><p class="card-sub">Total calculado na hora, sem surpresa</p></div></div>
-      <div class="field"><label for="f-mao">Mão de obra (R$) *</label>
-        <input id="f-mao" name="mao" inputmode="decimal" placeholder="0,00" value="289,90">
-        <p class="field-error" id="e-mao">Informe um valor maior que zero.</p></div>
-      <div class="field"><label for="f-peca">Peças / material (R$)</label>
-        <input id="f-peca" name="peca" inputmode="decimal" placeholder="0,00" value="100,00"></div>
-      <div class="summary-line"><span>Mão de obra</span><span class="price" id="s-mao">${brl(289.90)}</span></div>
-      <div class="summary-line"><span>Peças / material</span><span class="price" id="s-peca">${brl(100)}</span></div>
-      <div class="summary-line total"><span>Total pro cliente</span><span class="price" id="s-total">${brl(389.90)}</span></div>
-      <p class="hint" style="color:var(--muted);font-size:13px">Validade do orçamento: ${esc(state.config.validade)}. Aprovado vira OS com o mesmo valor, congelado.</p>
-      <div class="action-stack">
-        <button class="btn btn-primary" type="submit">${icon("cliente")}Criar e gerar link de aprovação</button>
-        <button class="btn btn-ghost" type="button" id="nova-cancelar">Cancelar</button>
-      </div>
-    </div>
-  </div></form>`;
-}
-const parseMoney=s=>{const n=parseFloat(String(s).replace(/\./g,"").replace(",","."));return isNaN(n)?0:n};
-function bindNova(){
-  const mao=$("#f-mao"),peca=$("#f-peca");
-  const upd=()=>{$("#s-mao").textContent=brl(parseMoney(mao.value));
-    $("#s-peca").textContent=brl(parseMoney(peca.value));
-    $("#s-total").textContent=brl(parseMoney(mao.value)+parseMoney(peca.value));};
-  mao.addEventListener("input",upd);peca.addEventListener("input",upd);
-  $("#nova-cancelar").addEventListener("click",()=>go("hoje"));
-  $("#form-nova").addEventListener("submit",e=>{
+function ligarShell(){
+  $("#btn-tema")?.addEventListener("click",alternarTema);
+  $("#busca-form")?.addEventListener("submit",e=>{
     e.preventDefault();
-    const checks=[["f-cliente","e-cliente",v=>v.trim().length>1],
-      ["f-equip","e-equip",v=>v.trim().length>1],
-      ["f-servico","e-servico",v=>!!v],
-      ["f-mao","e-mao",v=>parseMoney(v)>0]];
-    let firstBad=null;
-    for(const [f,err,ok] of checks){
-      const input=$("#"+f),valid=ok(input.value);
-      input.setAttribute("aria-invalid",valid?"false":"true");
-      $("#"+err).classList.toggle("show",!valid);
-      if(!valid&&!firstBad)firstBad=input;
-    }
-    if(firstBad){firstBad.focus();toast("Falta preencher campo obrigatório.");return}
-    const o={id:seq++,cliente:$("#f-cliente").value.trim(),bairro:$("#f-bairro").value.trim()||"—",
-      equip:$("#f-equip").value.trim(),servico:$("#f-servico").value,status:"aguardando",
-      quando:$("#f-quando").value,hora:$("#f-hora").value,
-      valor:parseMoney(mao.value)+parseMoney(peca.value),pago:0,tecnico:"Marcos",garantia:"90 dias",
-      hist:[["Orçamento criado","agora"],["Link de aprovação gerado","agora"]]};
-    state.os.unshift(o);state.selected=o.id;
-    toast(`Orçamento #${o.id} criado: ${brl(o.valor)}. Link pronto pra enviar.`);
-    go("publica");
+    const q=norm($("#busca").value.trim());if(!q)return;
+    const cli=state.clientes.find(c=>norm(c.nome).includes(q)||soDigitos(c.fone).includes(soDigitos(q)));
+    const os=state.ordens.find(o=>String(o.numero)===q.replace("#",""));
+    const orc=state.orcamentos.find(o=>String(o.numero)===q.replace("#",""));
+    if(os)location.hash="#/os/"+os.id;
+    else if(orc)location.hash="#/orcamento/"+orc.id;
+    else if(cli)location.hash="#/cliente/"+cli.id;
+    else toast("Nada encontrado para essa busca.");
   });
 }
+document.addEventListener("keydown",e=>{
+  if(e.key==="/"&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||"")
+     &&!document.activeElement?.isContentEditable){
+    const b=$("#busca");if(b){e.preventDefault();b.focus()}}
+});
+const saudacao=()=>{const h=new Date().getHours();
+  return h<12?"Bom dia":h<18?"Boa tarde":"Boa noite"};
+const dataLonga=()=>new Date().toLocaleDateString("pt-BR",{weekday:"long",day:"numeric",month:"long"});
 
-/* ---------- 3. Lista de OS ---------- */
-function screenLista(){
-  const filters=[["todas","Todas"],["aguardando","Aguardando"],["agendada","Agendadas"],
-    ["execucao","Em execução"],["peca","Aguardando peça"],["concluida","Concluídas"]];
-  let list=state.os.filter(o=>state.filter==="todas"||o.status===state.filter);
-  if(state.query)list=list.filter(o=>
-    (`#${o.id} ${o.cliente} ${o.equip} ${o.servico} ${o.bairro}`).toLowerCase().includes(state.query));
-  return `
-  ${head("Ordens de serviço",`${state.os.length} ordens · busca e filtro sem recarregar`,
-    `<button class="btn btn-primary" data-go2="nova">${icon("nova")}Nova OS</button>`)}
-  <div class="card">
-    <div class="card-head"><div class="filters" role="group" aria-label="Filtrar por status">
-      ${filters.map(([k,l])=>`<button type="button" class="filter-btn ${state.filter===k?"on":""}" data-filter="${k}">${l}</button>`).join("")}
-    </div><div class="spacer"></div>
-    <span class="chip chip-gray">${list.length} resultado${list.length===1?"":"s"}${state.query?` pra “${esc(state.query)}”`:""}</span></div>
-    ${osTable(list,state.query?"Nada encontrado nessa busca":"Nenhuma OS com esse status")}
-  </div>`;
-}
-function bindLista(){
-  $$("[data-filter]").forEach(b=>b.addEventListener("click",()=>{state.filter=b.dataset.filter;render()}));
-}
-
-/* ---------- 4. Detalhe da OS ---------- */
-function screenDetalhe(){
-  const o=byId(state.selected)||state.os[0];
-  const action={
-    aguardando:`<button class="btn btn-primary" data-open="${o.id}" data-open-to="publica">${icon("cliente")}Ver página do cliente</button>`,
-    agendada:`<button class="btn btn-primary" id="d-iniciar">${icon("campo")}Iniciar execução</button>`,
-    execucao:`<button class="btn btn-primary" data-go2="campo">${icon("campo")}Continuar execução</button>`,
-    peca:`<button class="btn btn-primary" id="d-peca">${icon("check")}Peça chegou, reagendar</button>`,
-    concluida:`<button class="btn btn-primary" data-go2="comprovante">${icon("comprovante")}Ver comprovante</button>`,
-    cancelada:`<button class="btn btn-ghost" data-go2="lista">Voltar pra lista</button>`,
-  }[o.status];
-  return `
-  ${head(`OS #${o.id} · ${esc(o.cliente)}`,esc(o.servico)+" · "+esc(o.equip),chip(o.status))}
-  <div class="detail-grid">
-    <div style="display:grid;gap:16px;min-width:0">
-      <div class="card">
-        <div class="card-head"><div><h2>Dados do atendimento</h2></div><div class="spacer"></div>${action}</div>
-        <div class="kv">
-          <div><small>Cliente</small><span>${esc(o.cliente)} · ${esc(o.bairro)}</span></div>
-          <div><small>Equipamento</small><span>${esc(o.equip)}</span></div>
-          <div><small>Quando</small><span>${esc(o.quando)} · ${esc(o.hora)}</span></div>
-          <div><small>Técnico</small><span>${esc(o.tecnico)}</span></div>
-          <div><small>Garantia</small><span>${esc(o.garantia)}</span></div>
-          <div><small>Status</small><span>${STATUS[o.status].label}</span></div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Histórico</h2><p class="card-sub">Nada some: cancelar e reagendar ficam registrados</p></div></div>
-        <ol class="timeline">${o.hist.map(([t,w])=>`<li><span class="t-dot"></span><strong>${esc(t)}</strong><small>${esc(w)}</small></li>`).join("")}</ol>
-      </div>
-    </div>
-    <div style="display:grid;gap:16px;min-width:0">
-      <div class="card">
-        <div class="card-head"><div><h2>Valores</h2></div></div>
-        <div class="summary-line"><span>Total aprovado</span><span class="price">${o.valor?brl(o.valor):"Sem custo"}</span></div>
-        <div class="summary-line"><span>Já recebido</span><span class="price">${brl(o.pago)}</span></div>
-        <div class="summary-line total"><span>Falta receber</span><span class="price">${brl(pendente(o))}</span></div>
-        ${pendente(o)>0?`<div class="action-stack"><button class="btn btn-primary" id="d-receber">${icon("money")}Marcar recebido</button></div>`:""}
-      </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Ações</h2></div></div>
-        <div class="action-stack" style="margin-top:0">
-          <button class="btn btn-ghost" data-go2="equipamento">${icon("equip")}Histórico do equipamento</button>
-          <button class="btn btn-ghost" data-go2="agenda">${icon("agenda")}Reagendar visita</button>
-          ${o.status!=="concluida"&&o.status!=="cancelada"
-            ?`<button class="btn btn-danger" id="d-cancelar">Cancelar OS</button>`:""}
-        </div>
-      </div>
-    </div>
-  </div>`;
-}
-function bindDetalhe(){
-  const o=byId(state.selected)||state.os[0];
-  const ini=$("#d-iniciar");if(ini)ini.addEventListener("click",()=>{
-    o.status="execucao";o.hist.push(["Execução iniciada","agora"]);toast(`OS #${o.id} em execução.`);go("campo")});
-  const peca=$("#d-peca");if(peca)peca.addEventListener("click",()=>{
-    o.status="agendada";o.quando="sexta";o.hora="09h–11h";o.hist.push(["Peça chegou, visita reagendada","agora"]);
-    toast("Peça registrada. Visita reagendada pra sexta 09h–11h.");render()});
-  const rec=$("#d-receber");if(rec)rec.addEventListener("click",()=>{
-    o.pago=o.valor;o.hist.push(["Pagamento recebido","agora"]);toast(`Recebido: ${brl(o.valor)}.`);render()});
-  const can=$("#d-cancelar");if(can)can.addEventListener("click",()=>{
-    o.status="cancelada";o.hist.push(["OS cancelada pelo dono","agora"]);
-    toast(`OS #${o.id} cancelada. Histórico mantido.`);render()});
-}
-
-/* ---------- 5. Execução em campo ---------- */
-function screenCampo(){
-  const o=state.os.find(x=>x.status==="execucao")||byId(state.selected)||state.os[0];
-  const done=state.checklist.filter(c=>c.done).length;
-  return `
-  ${head("Execução em campo",`OS #${o.id} · ${esc(o.cliente)} · ${esc(o.servico)}`,chip(o.status))}
-  <div class="detail-grid">
-    <div class="card">
-      <div class="card-head"><div><h2>Checklist do serviço</h2>
-        <p class="card-sub">${done} de ${state.checklist.length} feitos · concluir exige tudo + assinatura</p></div></div>
-      ${state.checklist.map((c,i)=>`<label class="check-item ${c.done?"done":""}">
-        <input type="checkbox" data-check="${i}" ${c.done?"checked":""}><span>${esc(c.label)}</span></label>`).join("")}
-      <div class="alert alert-amber" id="campo-erro" hidden>${icon("alert")}<span id="campo-erro-txt"></span></div>
-      <div class="action-stack">
-        <button class="btn btn-primary" id="campo-concluir">${icon("check")}Concluir e gerar comprovante</button>
-      </div>
-    </div>
-    <div style="display:grid;gap:16px;min-width:0">
-      <div class="card">
-        <div class="card-head"><div><h2>Foto antes / depois</h2><p class="card-sub">Prova do serviço, direto do celular</p></div></div>
-        <div class="photo-grid">
-          ${["antes","depois"].map(k=>`<label class="photo-slot">
-            ${state.photos[k]?`<img src="${state.photos[k]}" alt="Foto ${k} do serviço">`:`${icon("camera")}<strong>Foto ${k}</strong><small>Toque pra enviar</small>`}
-            <input type="file" accept="image/*" data-photo="${k}" hidden></label>`).join("")}
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Assinatura do cliente</h2>
-          <p class="card-sub">Aceite na tela (não é certificado digital)</p></div>
-          <div class="spacer"></div><button class="link-btn" id="sig-clear">Limpar</button></div>
-        <canvas class="signature" id="sig" width="640" height="300" aria-label="Área pra assinar com o dedo ou mouse"></canvas>
-        <p class="hint" id="sig-hint" style="color:var(--muted);font-size:13px;margin:10px 0 0">
-          ${state.signed?"Assinatura registrada.":"Assine aqui pra liberar a conclusão."}</p>
-      </div>
-    </div>
-  </div>`;
-}
-function bindCampo(){
-  const o=state.os.find(x=>x.status==="execucao")||byId(state.selected)||state.os[0];
-  $$("[data-check]").forEach(cb=>cb.addEventListener("change",()=>{
-    state.checklist[+cb.dataset.check].done=cb.checked;render()}));
-  $$("[data-photo]").forEach(inp=>inp.addEventListener("change",()=>{
-    const f=inp.files[0];if(!f)return;
-    const r=new FileReader();r.onload=()=>{state.photos[inp.dataset.photo]=r.result;
-      toast(`Foto ${inp.dataset.photo} registrada.`);render()};r.readAsDataURL(f)}));
-  const cv=$("#sig"),ctx=cv.getContext("2d");
-  ctx.lineWidth=3.4;ctx.lineCap="round";
-  ctx.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue("--text").trim()||"#16202a";
-  let drawing=false;
-  const pos=e=>{const r=cv.getBoundingClientRect();
-    return [(e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height]};
-  cv.addEventListener("pointerdown",e=>{drawing=true;cv.setPointerCapture(e.pointerId);
-    const [x,y]=pos(e);ctx.beginPath();ctx.moveTo(x,y)});
-  cv.addEventListener("pointermove",e=>{if(!drawing)return;const [x,y]=pos(e);ctx.lineTo(x,y);ctx.stroke();
-    if(!state.signed){state.signed=true;$("#sig-hint").textContent="Assinatura registrada."}});
-  cv.addEventListener("pointerup",()=>drawing=false);
-  $("#sig-clear").addEventListener("click",()=>{ctx.clearRect(0,0,cv.width,cv.height);
-    state.signed=false;$("#sig-hint").textContent="Assine aqui pra liberar a conclusão."});
-  $("#campo-concluir").addEventListener("click",()=>{
-    const falta=state.checklist.filter(c=>!c.done).length;
-    const err=$("#campo-erro");
-    if(falta||!state.signed){
-      $("#campo-erro-txt").textContent=falta
-        ?`Faltam ${falta} itens do checklist antes de concluir.`
-        :"Falta a assinatura do cliente antes de concluir.";
-      err.hidden=false;err.scrollIntoView({behavior:"smooth",block:"center"});return;
-    }
-    o.status="concluida";o.quando="hoje";state.selected=o.id;
-    o.hist.push(["Serviço concluído e assinado","agora"]);
-    toast(`OS #${o.id} concluída. Valor foi pro financeiro.`);
-    go("comprovante");
-  });
-}
-
-/* ---------- 6. Clientes ---------- */
-function screenClientes(){
-  const map=new Map();
-  for(const o of state.os){
-    if(!map.has(o.cliente))map.set(o.cliente,{nome:o.cliente,bairro:o.bairro,os:0,devendo:0,ultima:o});
-    const c=map.get(o.cliente);c.os++;c.devendo+=pendente(o);
-  }
-  const list=[...map.values()];
-  return `
-  ${head("Clientes",`${list.length} clientes com histórico recuperável, sem caçar conversa antiga`)}
-  <div class="card"><div class="table-wrap"><table>
-    <thead><tr><th>Cliente</th><th>Ordens</th><th>Último serviço</th><th class="num">Devendo</th><th></th></tr></thead>
-    <tbody>${list.map(c=>`<tr>
-      <td><div class="client-cell"><span class="avatar">${initials(c.nome)}</span>
-        <span><span class="cell-main">${esc(c.nome)}</span><span class="cell-sub">${esc(c.bairro)}</span></span></div></td>
-      <td>${c.os}</td><td><span class="cell-main">${esc(c.ultima.servico)}</span><span class="cell-sub">${esc(c.ultima.quando)}</span></td>
-      <td class="num"><span class="price">${c.devendo?brl(c.devendo):"—"}</span></td>
-      <td class="num"><button class="btn btn-ghost btn-sm" data-open="${c.ultima.id}">Abrir OS</button></td>
-    </tr>`).join("")}</tbody></table></div></div>`;
-}
-
-/* ---------- 7. Equipamento ---------- */
-function screenEquipamento(){
-  const o=byId(1031);
-  return `
-  ${head("Equipamento","Histórico completo por aparelho: o diferencial que planilha não tem")}
-  <div class="detail-grid">
-    <div class="card">
-      <div class="card-head"><div><h2>${esc(o.equip)}</h2>
-        <p class="card-sub">${esc(o.cliente)} · ${esc(o.bairro)} · instalado há 2 anos</p></div>
-        <div class="spacer"></div><span class="chip chip-amber"><span class="dot"></span>Retorno amanhã</span></div>
-      <ol class="timeline">
-        <li><span class="t-dot"></span><strong>Retorno de garantia agendado</strong><small>amanhã, 09h–11h · ruído novo relatado · sem custo</small></li>
-        <li><span class="t-dot"></span><strong>Higienização completa</strong><small>há 4 meses · ${brl(349.90)} · fotos antes/depois guardadas</small></li>
-        <li><span class="t-dot"></span><strong>Troca do capacitor</strong><small>há 9 meses · ${brl(279.90)} · garantia de 90 dias</small></li>
-        <li><span class="t-dot"></span><strong>Instalação</strong><small>há 2 anos · ${brl(1290)} · garantia de 1 ano</small></li>
-      </ol>
-    </div>
-    <div style="display:grid;gap:16px;min-width:0">
-      <div class="card"><div class="card-head"><div><h2>Próxima manutenção</h2></div></div>
-        <div class="summary-line"><span>Sugerida em</span><span class="price">junho / 2027</span></div>
-        <div class="summary-line"><span>Garantia atual</span><span class="price">dentro do prazo</span></div>
-        <div class="action-stack"><button class="btn btn-primary" id="eq-lembrete">${icon("clock")}Agendar lembrete pro cliente</button></div>
-      </div>
-      <div class="card"><div class="card-head"><div><h2>Resumo do aparelho</h2></div></div>
-        <div class="summary-line"><span>Atendimentos</span><span class="price">4</span></div>
-        <div class="summary-line"><span>Total já investido</span><span class="price">${brl(1919.80)}</span></div>
-        <div class="summary-line"><span>Retornos de garantia</span><span class="price">1</span></div>
-      </div>
-    </div>
-  </div>`;
-}
-function bindEquipamento(){
-  $("#eq-lembrete").addEventListener("click",()=>toast("Lembrete agendado: o cliente recebe antes do vencimento."));
-}
-
-/* ---------- 8. Financeiro ---------- */
-function screenFinanceiro(){
-  const receber=state.os.filter(o=>pendente(o)>0);
-  const total=receber.reduce((a,o)=>a+pendente(o),0);
-  const recebido=state.os.reduce((a,o)=>a+o.pago,0);
-  return `
-  ${head("Financeiro","Quem deve, quanto e desde quando. Sem contabilidade complicada.")}
-  <section class="metrics metrics-3">
-    <div class="card metric"><div class="metric-top"><span class="metric-icon mi-blue">${icon("money")}</span>
-      <span class="metric-label">A receber</span></div>
-      <div class="metric-value">${brl(total)}</div><div class="metric-note">${receber.length} clientes devendo</div></div>
-    <div class="card metric"><div class="metric-top"><span class="metric-icon mi-green">${icon("check")}</span>
-      <span class="metric-label">Já recebido</span></div>
-      <div class="metric-value">${brl(recebido)}</div><div class="metric-note">Pix, dinheiro e cartão manual</div></div>
-    <div class="card metric"><div class="metric-top"><span class="metric-icon mi-amber">${icon("clock")}</span>
-      <span class="metric-label">Mais antigo</span></div>
-      <div class="metric-value">${brl(640)}</div><div class="metric-note">Clínica Sorriso · 9 dias</div></div>
+/* ---------------- Hoje: fila de ações derivada dos dados ---------------- */
+function screenHoje(){
+  const h=hojeISO(),cfg=state.config;
+  const visitasHoje=state.ordens.filter(o=>o.agendamento?.data===h&&["agendada","em_execucao"].includes(o.status));
+  const aguardando=state.orcamentos.filter(o=>["enviado","visualizado"].includes(o.status));
+  const dividas=state.ordens.filter(ehDivida);
+  const totalDivida=dividas.reduce((s,o)=>s+saldoOs(o),0);
+  const aExecutar=state.ordens.filter(o=>["aberta","agendada","em_execucao","aguardando_peca"].includes(o.status));
+  const retornos=state.ordens.filter(o=>o.status==="agendada"&&o.valorCent===0);
+  const atencao=[];
+  aguardando.forEach(o=>{const dias=o.enviadoEm?diasEntre(o.enviadoEm,h):0;
+    atencao.push({peso:dias>=1?1:4,titulo:`Orçamento #${o.numero} ${dias>=1?`sem resposta há ${dias} dia${dias>1?"s":""}`:"aguardando resposta"}`,
+      sub:`${cliente(o.clienteId)?.nome} · ${brl(totalOrc(o))}`,href:"# /orcamento/"+o.id,acao:"Ver e cobrar resposta"})});
+  state.ordens.filter(o=>o.status==="aguardando_peca").forEach(o=>
+    atencao.push({peso:2,titulo:`Aguardando peça — OS #${o.numero}`,sub:`${cliente(o.clienteId)?.nome} · ${o.pecaNota||"peça pendente"}`,
+      href:"# /os/"+o.id,acao:"Abrir OS"}));
+  dividas.filter(o=>o.vencimento&&o.vencimento<h).forEach(o=>
+    atencao.push({peso:0,titulo:`Pagamento atrasado há ${diasEntre(o.vencimento,h)} dias — OS #${o.numero}`,
+      sub:`${cliente(o.clienteId)?.nome} · saldo ${brl(saldoOs(o))}`,href:"# /financeiro",acao:"Cobrar"}));
+  state.ordens.filter(o=>o.status==="aberta").forEach(o=>
+    atencao.push({peso:3,titulo:`OS #${o.numero} aprovada, falta agendar`,sub:cliente(o.clienteId)?.nome||"",
+      href:"# /os/"+o.id,acao:"Agendar"}));
+  atencao.sort((a,b)=>a.peso-b.peso);
+  const proximas=state.ordens.filter(o=>o.agendamento&&o.agendamento.data>=h&&["agendada","em_execucao"].includes(o.status))
+    .sort((a,b)=>(a.agendamento.data+a.agendamento.janela).localeCompare(b.agendamento.data+b.agendamento.janela)).slice(0,5);
+  const semana=[...Array(7)].map((_,i)=>{const d=addDias(h,i-6);
+    return{dia:new Date(d+"T12:00:00").toLocaleDateString("pt-BR",{weekday:"short"}).replace(".",""),
+      n:state.ordens.filter(o=>o.agendamento?.data===d&&o.status!=="cancelada").length,hoje:i===6}});
+  const maxBar=Math.max(1,...semana.map(s=>s.n));
+  const porStatus=Object.keys(STATUS_OS).map(st=>({st,n:state.ordens.filter(o=>o.status===st).length})).filter(x=>x.n>0);
+  const maxSt=Math.max(1,...porStatus.map(x=>x.n));
+  return shell(`
+  <div class="page-head"><div><h1>${saudacao()}, ${esc(cfg.dono.split(" ")[0])}</h1>
+    <p class="sub">${esc(dataLonga().replace(/^./,c=>c.toUpperCase()))} · o que trava dinheiro primeiro.</p></div>
+    <div class="spacer"></div><a class="btn ghost" href="#/agenda">Ver agenda</a></div>
+  <section class="metrics" aria-label="Resumo">
+    <div class="metric"><div class="label">Visitas hoje</div><div class="value">${visitasHoje.length}</div>
+      <div class="note">${visitasHoje.filter(o=>o.status==="em_execucao").length} em execução agora</div></div>
+    <div class="metric"><div class="label">Orçamentos aguardando</div><div class="value">${aguardando.length}</div>
+      <div class="note">${brl(aguardando.reduce((s,o)=>s+totalOrc(o),0))} em proposta, ainda não é venda</div></div>
+    <div class="metric"><div class="label">A receber (dívida real)</div><div class="value">${brl(totalDivida)}</div>
+      <div class="note">${dividas.length} cliente${dividas.length===1?"":"s"} com saldo vencido/concluído</div></div>
+    <div class="metric"><div class="label">A executar</div><div class="value">${aExecutar.length}</div>
+      <div class="note">${retornos.length} retorno${retornos.length===1?"":"s"} de garantia agendado${retornos.length===1?"":"s"}</div></div>
   </section>
-  <div class="card">
-    <div class="card-head"><div><h2>Quem deve</h2><p class="card-sub">Marcar recebido atualiza os totais na hora</p></div></div>
-    ${receber.length?`<div class="table-wrap"><table>
-      <thead><tr><th>OS</th><th>Cliente</th><th>Status</th><th class="num">Total</th><th class="num">Falta</th><th></th></tr></thead>
-      <tbody>${receber.map(o=>`<tr>
-        <td><span class="os-id">#${o.id}</span></td>
-        <td><div class="client-cell"><span class="avatar">${initials(o.cliente)}</span>
-          <span><span class="cell-main">${esc(o.cliente)}</span><span class="cell-sub">${esc(o.servico)}</span></span></div></td>
-        <td>${chip(o.status)}</td>
-        <td class="num"><span class="price">${brl(o.valor)}</span></td>
-        <td class="num"><span class="price">${brl(pendente(o))}</span></td>
-        <td class="num"><button class="btn btn-primary btn-sm" data-receber="${o.id}">Recebido</button></td>
-      </tr>`).join("")}</tbody></table></div>`
-      :`<div class="empty"><strong>Ninguém devendo</strong>Tudo recebido. Semana fechada no azul.</div>`}
-  </div>`;
-}
-function bindFinanceiro(){
-  $$("[data-receber]").forEach(b=>b.addEventListener("click",()=>{
-    const o=byId(+b.dataset.receber);o.pago=o.valor;
-    o.hist.push(["Pagamento recebido","agora"]);
-    toast(`Recebido de ${o.cliente}: ${brl(o.valor)}.`);render()}));
+  <div class="grid-2">
+    <section class="card attention"><div class="card-head"><h2>Precisa da sua atenção</h2></div>
+      ${atencao.length?atencao.map(a=>`<div class="att-item"><div class="att-main">
+        <div class="cell-main">${esc(a.titulo)}</div><div class="cell-sub">${esc(a.sub)}</div></div>
+        <a class="btn sm soft" href="${a.href.replace("# /","#/")}">${esc(a.acao)}</a></div>`).join("")
+        :`<div class="empty">Nada travado. Crie um orçamento novo pra manter a agenda cheia.
+          <a class="btn" href="#/novo-orcamento">+ Novo orçamento</a></div>`}
+    </section>
+    <section class="card"><div class="card-head"><h2>Próximas visitas</h2><div class="spacer"></div>
+      <a href="#/agenda">Agenda completa</a></div>
+      ${proximas.length?proximas.map(o=>`<div class="att-item">
+        <span class="time-chip">${o.agendamento.data===h?"Hoje":fmtDataCurta(o.agendamento.data)} · ${esc(o.agendamento.janela)}</span>
+        <div class="att-main"><a class="cell-main" href="#/os/${o.id}">${esc(cliente(o.clienteId)?.nome||"")}</a>
+        <div class="cell-sub">${esc(o.servico)} · OS #${o.numero} · ${esc(o.agendamento.tecnico)}</div></div>
+        ${chip(STATUS_OS,o.status)}</div>`).join("")
+        :`<div class="empty">Nenhuma visita agendada.</div>`}
+    </section>
+  </div>
+  <div class="grid-2">
+    <section class="card"><div class="card-head"><h2>Visitas por dia</h2><span class="faint small">últimos 7 dias</span></div>
+      <div class="bars">${semana.map(s=>`<div class="bar-col"><span class="bar-val">${s.n}</span>
+        <div class="bar ${s.hoje?"today":""}" style="height:${Math.max(4,s.n/maxBar*104)}px"></div></div>`).join("")}</div>
+      <div class="bar-labels">${semana.map(s=>`<span>${s.hoje?"Hoje":esc(s.dia)}</span>`).join("")}</div>
+    </section>
+    <section class="card"><div class="card-head"><h2>Ordens por status</h2></div>
+      <div class="status-lines">${porStatus.map(x=>`<div class="status-line">
+        <span>${esc(STATUS_OS[x.st][0])}</span>
+        <span class="status-track"><span class="status-fill" style="display:block;width:${x.n/maxSt*100}%"></span></span>
+        <b>${x.n}</b></div>`).join("")||`<div class="empty">Nenhuma ordem ainda.</div>`}</div>
+    </section>
+  </div>`,"hoje");
 }
 
-/* ---------- 9. Agenda ---------- */
+/* ---------------- Orçamentos ---------------- */
+let filtroOrc="todos",filtroOs="todos";
+function linhaOrc(o){
+  const c=cliente(o.clienteId),e=equip(o.equipamentoId);
+  const quando=o.status==="aprovado"?"Aprovado":o.enviadoEm?`Enviado ${fmtData(o.enviadoEm)}`:"Não enviado";
+  return `<a class="list-row cols-orc" href="#/orcamento/${o.id}">
+    <span class="cell-id">#${o.numero}</span>
+    <span class="cell-main-wrap"><span class="cell-main">${esc(c?.nome||"Cliente removido")}</span>
+      <span class="cell-sub" style="display:block">${esc(o.servico)}${e?" · "+esc(e.descricao):""}</span></span>
+    <span class="cell-when hide-mid"><span class="cell-sub">${esc(quando)} · v${o.versao}</span></span>
+    <span class="cell-status">${chip(STATUS_ORC,o.status)}</span>
+    <span class="cell-value price">${brl(totalOrc(o))}</span></a>`;
+}
+function screenOrcamentos(){
+  const lista=[...state.orcamentos].sort((a,b)=>b.numero-a.numero)
+    .filter(o=>filtroOrc==="todos"||o.status===filtroOrc
+      ||(filtroOrc==="enviado"&&o.status==="visualizado"));
+  const cont=st=>state.orcamentos.filter(o=>o.status===st).length;
+  return shell(`
+  <div class="page-head"><div><h1>Orçamentos</h1>
+    <p class="sub">Proposta enviada não é venda. Só vira ordem de serviço depois que o cliente aprova.</p></div>
+    <div class="spacer"></div><a class="btn" href="#/novo-orcamento">+ Novo orçamento</a></div>
+  <div class="filters" role="group" aria-label="Filtrar por status">
+    ${[["todos","Todos",state.orcamentos.length],["rascunho","Rascunhos",cont("rascunho")],
+       ["enviado","Aguardando",cont("enviado")+cont("visualizado")],["aprovado","Aprovados",cont("aprovado")],
+       ["alteracao","Alteração pedida",cont("alteracao")],["recusado","Recusados",cont("recusado")]]
+      .map(([v,l,n])=>`<button class="filter ${filtroOrc===v?"active":""}" data-filtro-orc="${v}">${l} <span class="count">${n}</span></button>`).join("")}
+  </div>
+  <section class="card"><div class="list">
+    <div class="list-head cols-orc"><span>Nº</span><span>Cliente / serviço</span><span class="hide-mid">Envio</span><span>Status</span><span class="cell-right">Valor</span></div>
+    ${lista.length?lista.map(linhaOrc).join(""):`<div class="empty">Nenhum orçamento neste filtro.
+      <a class="btn" href="#/novo-orcamento">+ Novo orçamento</a></div>`}
+  </div></section>`,"orcamentos");
+}
+function ligarOrcamentos(){
+  $$("[data-filtro-orc]").forEach(b=>b.onclick=()=>{filtroOrc=b.dataset.filtroOrc;render()});
+}
+
+const DRAFT_KEY="climasul-rascunho-orc";
+function screenNovoOrcamento(prefill={}){
+  let draft={};
+  try{draft=JSON.parse(localStorage.getItem(DRAFT_KEY)||"{}")}catch(e){}
+  const d={...draft,...prefill};
+  const itens=d.itens?.length?d.itens:[{desc:"",qtd:1,valor:""}];
+  return shell(`
+  <div class="page-head"><div><h1>Novo orçamento</h1>
+    <p class="sub">Preencha, gere o link e envie no WhatsApp do cliente. Rascunho salva sozinho neste aparelho.</p></div></div>
+  <form id="form-orc" class="stack" novalidate>
+  <section class="card stack"><h2>Cliente</h2>
+    <div class="field"><label for="f-cliente">Cliente já cadastrado</label>
+      <select id="f-cliente"><option value="">— Novo cliente abaixo —</option>
+      ${state.clientes.map(c=>`<option value="${c.id}" ${d.clienteId===c.id?"selected":""}>${esc(c.nome)} · ${esc(fmtFone(c.fone))}</option>`).join("")}</select></div>
+    <div class="grid-2">
+      <div class="field"><label for="f-nome">Nome do novo cliente</label>
+        <input id="f-nome" autocomplete="name" value="${esc(d.nome||"")}" placeholder="Ex.: Maria Silva">
+        <span class="error" id="e-nome" hidden></span></div>
+      <div class="field"><label for="f-fone">WhatsApp do cliente *</label>
+        <input id="f-fone" inputmode="tel" autocomplete="tel" value="${esc(d.fone||"")}" placeholder="(47) 99999-9999">
+        <span class="hint">Obrigatório: é pra esse número que o link de aprovação vai.</span>
+        <span class="error" id="e-fone" hidden></span></div>
+    </div>
+    <div class="field"><label for="f-endereco">Endereço do atendimento</label>
+      <input id="f-endereco" autocomplete="street-address" value="${esc(d.endereco||"")}" placeholder="Rua, número — bairro, cidade/UF"></div>
+  </section>
+  <section class="card stack"><h2>Serviço</h2>
+    <div class="grid-2">
+      <div class="field"><label for="f-servico">Tipo de serviço</label>
+        <select id="f-servico">${SERVICOS.map(s=>`<option ${d.servico===s?"selected":""}>${esc(s)}</option>`).join("")}</select></div>
+      <div class="field"><label for="f-equip">Equipamento</label>
+        <input id="f-equip" value="${esc(d.equipamento||"")}" placeholder="Ex.: Split 12.000 BTUs · LG Dual — quarto">
+        <span class="hint">Fica no histórico do cliente pra próxima visita.</span></div>
+    </div>
+    <div class="field"><label for="f-descricao">Problema relatado / o que será feito</label>
+      <textarea id="f-descricao" placeholder="Ex.: ar pingando e com cheiro forte no salão">${esc(d.descricao||"")}</textarea></div>
+  </section>
+  <section class="card stack"><h2>Itens e valores</h2>
+    <div id="itens" class="stack">
+    ${itens.map((it,i)=>itemRow(it,i)).join("")}
+    </div>
+    <div><button type="button" class="btn ghost sm" id="add-item">+ Adicionar item</button></div>
+    <span class="error" id="e-itens" hidden></span>
+    <div class="grid-3">
+      <div class="field"><label for="f-desconto">Desconto (R$)</label>
+        <input id="f-desconto" inputmode="decimal" value="${esc(d.desconto||"")}" placeholder="0,00"></div>
+      <div class="field"><label for="f-validade">Validade da proposta (dias)</label>
+        <input id="f-validade" type="number" min="1" max="90" value="${esc(d.validade||7)}"></div>
+      <div class="field"><label for="f-garantia">Garantia (dias)</label>
+        <input id="f-garantia" type="number" min="0" max="730" value="${esc(d.garantia||state.config.garantiaPadrao)}"></div>
+    </div>
+    <div class="total-bar"><span class="muted">Total pro cliente</span><div class="spacer"></div>
+      <span class="price" id="total-preview">R$ 0,00</span></div>
+  </section>
+  <div class="row">
+    <button type="submit" class="btn" style="flex:1 1 260px;min-height:52px">Criar orçamento e gerar link</button>
+    <button type="button" class="btn ghost" id="descartar">Descartar rascunho</button>
+  </div>
+  </form>`,"orcamentos");
+}
+function itemRow(it,i){
+  return `<div class="item-row" data-item>
+    <div class="field item-desc"><label>Descrição do item ${i+1}</label>
+      <input data-it="desc" value="${esc(it.desc||"")}" placeholder="Ex.: Higienização completa"></div>
+    <div class="field item-qtd"><label>Qtd.</label>
+      <input data-it="qtd" type="number" min="1" max="99" value="${esc(it.qtd||1)}"></div>
+    <div class="field item-valor"><label>Valor unit. (R$)</label>
+      <input data-it="valor" inputmode="decimal" value="${esc(it.valor||"")}" placeholder="0,00"></div>
+    <button type="button" class="icon-btn item-del" data-del-item aria-label="Remover item">×</button>
+  </div>`;
+}
+function lerItensForm(){
+  return $$("[data-item]").map(row=>({
+    desc:$('[data-it="desc"]',row).value.trim(),
+    qtd:Math.max(1,parseInt($('[data-it="qtd"]',row).value,10)||1),
+    valor:$('[data-it="valor"]',row).value.trim()
+  }));
+}
+function ligarNovoOrcamento(){
+  const form=$("#form-orc");if(!form)return;
+  const atualizarTotal=()=>{
+    const itens=lerItensForm();
+    const soma=itens.reduce((s,i)=>s+i.qtd*(parseMoney(i.valor)??0),0);
+    const desc=parseMoney($("#f-desconto").value)??0;
+    $("#total-preview").textContent=brl(Math.max(0,soma-desc));
+  };
+  const salvarRascunho=()=>{
+    const d={clienteId:$("#f-cliente").value,nome:$("#f-nome").value,fone:$("#f-fone").value,
+      endereco:$("#f-endereco").value,servico:$("#f-servico").value,equipamento:$("#f-equip").value,
+      descricao:$("#f-descricao").value,itens:lerItensForm(),desconto:$("#f-desconto").value,
+      validade:$("#f-validade").value,garantia:$("#f-garantia").value};
+    try{localStorage.setItem(DRAFT_KEY,JSON.stringify(d))}catch(e){}
+    atualizarTotal();
+  };
+  form.addEventListener("input",salvarRascunho);
+  $("#f-cliente").addEventListener("change",e=>{
+    const c=cliente(e.target.value);
+    if(c){$("#f-nome").value=c.nome;$("#f-fone").value=fmtFone(c.fone);$("#f-endereco").value=c.endereco||""}
+    salvarRascunho();
+  });
+  $("#add-item").onclick=()=>{
+    const box=$("#itens");const div=document.createElement("div");
+    div.innerHTML=itemRow({desc:"",qtd:1,valor:""},$$("[data-item]").length);
+    box.appendChild(div.firstElementChild);ligarDel();salvarRascunho();
+    $('[data-it="desc"]',box.lastElementChild)?.focus();
+  };
+  const ligarDel=()=>$$("[data-del-item]").forEach(b=>b.onclick=()=>{
+    if($$("[data-item]").length<=1){toast("O orçamento precisa de pelo menos 1 item.");return}
+    b.closest("[data-item]").remove();salvarRascunho()});
+  ligarDel();atualizarTotal();
+  $("#descartar").onclick=async()=>{
+    const ok=await confirmar({titulo:"Descartar rascunho?",texto:"O que você digitou neste formulário será apagado.",
+      confirmarLabel:"Descartar",perigo:true});
+    if(ok){localStorage.removeItem(DRAFT_KEY);render();toast("Rascunho descartado.")}
+  };
+  form.addEventListener("submit",e=>{
+    e.preventDefault();
+    const erro=(id,msg)=>{const el=$(id);el.textContent=msg;el.hidden=!msg;return !msg};
+    const clienteIdSel=$("#f-cliente").value;
+    const nome=$("#f-nome").value.trim(),fone=soDigitos($("#f-fone").value);
+    let ok=true;
+    ok=erro("#e-nome",!clienteIdSel&&!nome?"Informe o nome do cliente.":"")&&ok;
+    ok=erro("#e-fone",fone.length<10||fone.length>11?"WhatsApp inválido: use DDD + número (10 ou 11 dígitos).":"")&&ok;
+    const itensRaw=lerItensForm();
+    const itens=itensRaw.filter(i=>i.desc||i.valor).map(i=>({...i,valorCent:parseMoney(i.valor)}));
+    const itemInvalido=itens.some(i=>!i.desc||i.valorCent===null);
+    ok=erro("#e-itens",!itens.length?"Adicione pelo menos 1 item com descrição e valor."
+      :itemInvalido?"Confira os itens: descrição obrigatória e valor válido (ex.: 289,90).":"")&&ok;
+    if(!ok){$(".error:not([hidden])")?.scrollIntoView({behavior:"smooth",block:"center"});return}
+    let cli=clienteIdSel?cliente(clienteIdSel):null;
+    if(!cli){cli={id:uid("cli"),nome,fone,endereco:$("#f-endereco").value.trim()};state.clientes.push(cli)}
+    else{cli.fone=fone;if($("#f-endereco").value.trim())cli.endereco=$("#f-endereco").value.trim()}
+    let eq=null;const eqDesc=$("#f-equip").value.trim();
+    if(eqDesc){eq=state.equipamentos.find(x=>x.clienteId===cli.id&&norm(x.descricao)===norm(eqDesc));
+      if(!eq){eq={id:uid("eq"),clienteId:cli.id,descricao:eqDesc,local:""};state.equipamentos.push(eq)}}
+    const orc={id:uid("orc"),numero:state.seqOrc++,clienteId:cli.id,equipamentoId:eq?.id||null,
+      servico:$("#f-servico").value,descricao:$("#f-descricao").value.trim(),
+      itens:itens.map(({desc,qtd,valorCent})=>({desc,qtd,valorCent})),
+      descontoCent:parseMoney($("#f-desconto").value)??0,status:"rascunho",token:token(),versao:1,
+      validadeDias:Math.min(90,Math.max(1,parseInt($("#f-validade").value,10)||7)),
+      garantiaDias:Math.max(0,parseInt($("#f-garantia").value,10)||0),
+      criadoEm:hojeISO(),enviadoEm:null,historico:[{data:hojeISO(),texto:"Orçamento criado (rascunho)"}]};
+    state.orcamentos.push(orc);save();
+    localStorage.removeItem(DRAFT_KEY);
+    location.hash="#/orcamento/"+orc.id;
+    toast(`Orçamento #${orc.numero} criado. Envie o link pro cliente aprovar.`);
+  });
+}
+const linkPublico=o=>location.origin+location.pathname+"#/o/"+o.token;
+function itensHtml(o){
+  return `<div class="list">${o.itens.map(i=>`<div class="att-item">
+    <div class="att-main"><div class="cell-main">${esc(i.desc)}</div>
+    <div class="cell-sub">${i.qtd} × ${brl(i.valorCent)}</div></div>
+    <span class="price">${brl(i.qtd*i.valorCent)}</span></div>`).join("")}
+    ${o.descontoCent?`<div class="att-item"><div class="att-main"><div class="cell-main">Desconto</div></div>
+      <span class="price">− ${brl(o.descontoCent)}</span></div>`:""}
+    <div class="total-bar" style="margin-top:12px"><span class="muted">Total</span><div class="spacer"></div>
+      <span class="price">${brl(totalOrc(o))}</span></div></div>`;
+}
+function screenOrcamento(id){
+  const o=orcById(id);
+  if(!o)return shell(`<div class="empty card"><h1>Orçamento não encontrado</h1>
+    <p>Ele pode ter sido removido.</p><a class="btn" href="#/orcamentos">Voltar aos orçamentos</a></div>`,"orcamentos");
+  const c=cliente(o.clienteId),e=equip(o.equipamentoId);
+  const ordem=state.ordens.find(x=>x.orcamentoId===o.id);
+  const expira=o.enviadoEm?addDias(o.enviadoEm,o.validadeDias):null;
+  const msgWa=`Olá, ${c?.nome||""}! Aqui é da ${state.config.empresa}. Segue o orçamento #${o.numero} (${o.servico}) no valor de ${brl(totalOrc(o))}. Você aprova ou pede alteração por este link, sem instalar nada: ${linkPublico(o)}`;
+  return shell(`
+  <div class="page-head"><div><h1>Orçamento #${o.numero}</h1>
+    <p class="sub">${esc(c?.nome||"")} · ${esc(o.servico)} · versão ${o.versao}</p></div>
+    <div class="spacer"></div>${chip(STATUS_ORC,o.status)}</div>
+  ${o.status==="alteracao"&&o.alteracaoTexto?`<div class="notice warn"><b>Cliente pediu alteração:</b> “${esc(o.alteracaoTexto)}”
+    Edite os itens abaixo pra gerar a versão ${o.versao+1} e reenvie o link.</div>`:""}
+  ${o.status==="recusado"?`<div class="notice info">Cliente recusou${o.recusaMotivo?`: “${esc(o.recusaMotivo)}”`:""}. Você pode revisar e reenviar como nova versão.</div>`:""}
+  <div class="grid-2">
+    <section class="card stack"><h2>Proposta</h2>
+      ${o.descricao?`<p class="muted">${esc(o.descricao)}</p>`:""}
+      ${itensHtml(o)}
+      <div class="kv">
+        <div><div class="k">Equipamento</div><div class="v">${e?esc(e.descricao):"—"}</div></div>
+        <div><div class="k">Validade</div><div class="v">${expira?fmtData(expira):o.validadeDias+" dias após enviar"}</div></div>
+        <div><div class="k">Garantia</div><div class="v">${o.garantiaDias} dias</div></div>
+        <div><div class="k">Cliente</div><div class="v">${esc(c?.nome||"—")}<br><span class="faint small">${esc(fmtFone(c?.fone))}</span></div></div>
+      </div>
+    </section>
+    <section class="card stack"><h2>Enviar pro cliente aprovar</h2>
+      <p class="muted small">O cliente abre só esta proposta, sem conta e sem ver o resto da empresa. Aprovar cria a ordem de serviço; recusar não cancela nada.</p>
+      <div class="link-box"><input id="link-publico" readonly value="${esc(linkPublico(o))}" aria-label="Link de aprovação">
+        <button class="btn ghost" id="copiar-link">Copiar link</button></div>
+      <div class="row">
+        <a class="btn" id="enviar-wa" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgWa))}">Enviar no WhatsApp do cliente</a>
+        <a class="btn ghost" href="#/o/${o.token}" target="_blank" rel="noopener">Prévia do cliente</a>
+      </div>
+      ${ordem?`<div class="notice ok">Aprovado — virou a <a href="#/os/${ordem.id}">OS #${ordem.numero}</a> (${esc(STATUS_OS[ordem.status][0])}).</div>`:""}
+      ${["rascunho","enviado","visualizado","alteracao","recusado"].includes(o.status)
+        ?`<div class="row"><button class="btn soft" id="editar-orc">Editar itens (nova versão)</button></div>`:""}
+    </section>
+  </div>
+  <section class="card"><div class="card-head"><h2>Histórico</h2></div>
+    <div class="timeline">${o.historico.map(h=>`<div class="tl-item"><span class="tl-dot"></span>
+      <div><div>${esc(h.texto)}</div><div class="faint small">${fmtData(h.data)}</div></div></div>`).join("")}</div>
+  </section>`,"orcamentos");
+}
+function ligarOrcamento(id){
+  const o=orcById(id);if(!o)return;
+  $("#copiar-link")?.addEventListener("click",async()=>{
+    const input=$("#link-publico");
+    try{await navigator.clipboard.writeText(input.value);toast("Link copiado.")}
+    catch(e){input.select();document.execCommand("copy");toast("Link copiado.")}
+    if(o.status==="rascunho"){o.status="enviado";o.enviadoEm=hojeISO();
+      registrar(o,"Link copiado pra enviar ao cliente");save();render()}
+  });
+  $("#enviar-wa")?.addEventListener("click",()=>{
+    if(["rascunho","alteracao","recusado"].includes(o.status)){
+      o.status="enviado";o.enviadoEm=hojeISO();o.alteracaoTexto=null;
+      registrar(o,"Enviado ao cliente no WhatsApp");save();
+      setTimeout(render,300);
+    }else if(o.status==="enviado"){registrar(o,"Reenviado ao cliente no WhatsApp");save()}
+  });
+  $("#editar-orc")?.addEventListener("click",()=>{
+    const box=abrirModal(`<h2>Editar itens — versão ${o.versao+1}</h2>
+      <p class="muted small">A versão anterior fica no histórico. O link do cliente passa a mostrar a nova versão.</p>
+      <div id="edit-itens" class="stack">${o.itens.map((it,i)=>itemRow({desc:it.desc,qtd:it.qtd,
+        valor:(it.valorCent/100).toFixed(2).replace(".",",")},i)).join("")}</div>
+      <button class="btn ghost sm" id="edit-add">+ Adicionar item</button>
+      <span class="error" id="edit-erro" hidden></span>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn ghost" id="edit-cancelar">Voltar</button>
+        <button class="btn" id="edit-salvar">Salvar nova versão</button></div>`);
+    const ligarDel=()=>$$("[data-del-item]",box).forEach(b=>b.onclick=()=>{
+      if($$("[data-item]",box).length<=1)return;b.closest("[data-item]").remove()});
+    ligarDel();
+    $("#edit-add",box).onclick=()=>{const div=document.createElement("div");
+      div.innerHTML=itemRow({desc:"",qtd:1,valor:""},$$("[data-item]",box).length);
+      $("#edit-itens",box).appendChild(div.firstElementChild);ligarDel()};
+    $("#edit-cancelar",box).onclick=fecharModal;
+    $("#edit-salvar",box).onclick=()=>{
+      const itens=$$("[data-item]",box).map(row=>({
+        desc:$('[data-it="desc"]',row).value.trim(),
+        qtd:Math.max(1,parseInt($('[data-it="qtd"]',row).value,10)||1),
+        valorCent:parseMoney($('[data-it="valor"]',row).value)}))
+        .filter(i=>i.desc||i.valorCent!==null);
+      if(!itens.length||itens.some(i=>!i.desc||i.valorCent===null)){
+        const e=$("#edit-erro",box);e.textContent="Confira descrição e valor de cada item.";e.hidden=false;return}
+      o.itens=itens;o.versao++;o.status="rascunho";o.enviadoEm=null;o.alteracaoTexto=null;
+      registrar(o,`Itens editados — versão ${o.versao} (aguardando reenvio)`);
+      save();fecharModal();render();toast(`Versão ${o.versao} salva. Reenvie o link pro cliente.`);
+    };
+  });
+}
+
+/* Página pública: isolada, só esta proposta, sem menu/busca/dados da empresa */
+function screenPublica(tokenUrl){
+  const o=state.orcamentos.find(x=>x.token===tokenUrl);
+  const cfg=state.config;
+  if(!o)return `<div class="public-wrap"><div class="public-col">
+    <section class="card stack" style="text-align:center;align-items:center">
+      <h1>Link inválido ou expirado</h1>
+      <p class="muted">Peça um link novo pra empresa pelo WhatsApp.</p></section></div></div>`;
+  const c=cliente(o.clienteId),e=equip(o.equipamentoId);
+  const expira=o.enviadoEm?addDias(o.enviadoEm,o.validadeDias):null;
+  const expirado=expira&&expira<hojeISO()&&["enviado","visualizado"].includes(o.status);
+  const decidido=["aprovado","recusado","alteracao"].includes(o.status);
+  return `<div class="public-wrap"><div class="public-col">
+    <div class="public-brand"><div class="logo-mark">${icons.floco}</div>
+      <div><b>${esc(cfg.empresa)}</b><div class="faint small">Climatização · ${esc(cfg.cidade)}</div></div></div>
+    <section class="card stack">
+      <div><h1>Orçamento #${o.numero}</h1>
+      <p class="muted">Olá, ${esc(c?.nome||"")}. Confira a proposta e responda aqui mesmo, sem instalar nada.</p></div>
+      ${chip(STATUS_ORC,expirado?"expirado":o.status)}
+      <div class="kv">
+        <div><div class="k">Serviço</div><div class="v">${esc(o.servico)}</div></div>
+        <div><div class="k">Equipamento</div><div class="v">${e?esc(e.descricao):"—"}</div></div>
+        <div><div class="k">Endereço</div><div class="v">${esc(c?.endereco||"—")}</div></div>
+        <div><div class="k">Garantia</div><div class="v">${o.garantiaDias} dias</div></div>
+      </div>
+      ${o.descricao?`<p class="muted">${esc(o.descricao)}</p>`:""}
+      ${itensHtml(o)}
+      <p class="faint small">${expira?`Proposta válida até ${fmtData(expira)}.`:""} Pagamento combinado com a empresa${cfg.pix?` · Pix: ${esc(cfg.pix)}`:""}.</p>
+    </section>
+    ${decidido?`<div class="notice ${o.status==="aprovado"?"ok":"info"}">
+      ${o.status==="aprovado"?"Você aprovou este orçamento. A empresa vai agendar a visita e te chamar no WhatsApp."
+        :o.status==="recusado"?"Você recusou este orçamento. Se mudar de ideia, chame a empresa no WhatsApp."
+        :"Você pediu uma alteração. A empresa vai ajustar e te mandar a nova versão."}</div>`
+      :expirado?`<div class="notice warn">Esta proposta expirou. Peça uma atualizada pra empresa no WhatsApp.</div>`
+      :`<p class="faint small" style="text-align:center">Ao aprovar, você confirma o serviço e o valor acima. Nada é cobrado agora.</p>`}
+  </div></div>
+  ${!decidido&&!expirado?`<div class="public-cta">
+    <button class="btn danger" id="pub-recusar">Recusar</button>
+    <button class="btn ghost" id="pub-alterar">Pedir alteração</button>
+    <button class="btn" id="pub-aprovar">Aprovar ${brl(totalOrc(o))}</button>
+  </div>`:""}`;
+}
+function ligarPublica(tokenUrl){
+  const o=state.orcamentos.find(x=>x.token===tokenUrl);if(!o)return;
+  if(o.status==="enviado"){o.status="visualizado";registrar(o,"Cliente visualizou a proposta");save()}
+  $("#pub-aprovar")?.addEventListener("click",async()=>{
+    const ok=await confirmar({titulo:`Aprovar ${brl(totalOrc(o))}?`,
+      texto:"A empresa recebe sua aprovação e te chama no WhatsApp pra agendar. Nada é cobrado agora.",
+      confirmarLabel:"Sim, aprovar"});
+    if(!ok)return;
+    if(o.status==="aprovado"){render();return}
+    o.status="aprovado";registrar(o,"Aprovado pelo cliente no link");
+    if(!state.ordens.some(x=>x.orcamentoId===o.id)){
+      state.ordens.push({id:uid("os"),numero:state.seqOs++,orcamentoId:o.id,clienteId:o.clienteId,
+        equipamentoId:o.equipamentoId,servico:o.servico,valorCent:totalOrc(o),status:"aberta",
+        agendamento:null,pagamentos:[],vencimento:null,garantiaDias:o.garantiaDias,
+        execucao:{checklist:{},fotoAntes:null,fotoDepois:null,assinatura:null,clienteAusente:false,ausenteMotivo:"",observacoes:""},
+        concluidaEm:null,historico:[{data:hojeISO(),texto:"OS aberta a partir do orçamento aprovado pelo cliente"}]});
+    }
+    save();render();toast("Orçamento aprovado. Obrigado!");
+  });
+  $("#pub-recusar")?.addEventListener("click",async()=>{
+    const motivo=await confirmar({titulo:"Recusar orçamento?",
+      texto:"Você pode contar o motivo (opcional). Isso não cancela nenhum serviço já feito.",
+      confirmarLabel:"Recusar",perigo:true,
+      campo:{label:"Motivo (opcional)",tipo:"textarea",placeholder:"Ex.: achei caro, vou esperar o verão…"}});
+    if(motivo===null)return;
+    o.status="recusado";o.recusaMotivo=motivo||null;
+    registrar(o,"Recusado pelo cliente"+(motivo?`: ${motivo}`:""));
+    save();render();toast("Resposta registrada.");
+  });
+  $("#pub-alterar")?.addEventListener("click",async()=>{
+    const texto=await confirmar({titulo:"O que você quer alterar?",
+      confirmarLabel:"Enviar pedido",
+      campo:{label:"Descreva a alteração",tipo:"textarea",obrigatorio:true,
+        placeholder:"Ex.: pode tirar o deslocamento? Consigo pagar metade agora…",
+        erro:"Escreva o que quer alterar pra empresa entender."}});
+    if(!texto)return;
+    o.status="alteracao";o.alteracaoTexto=texto;
+    registrar(o,`Cliente pediu alteração: ${texto}`);
+    save();render();toast("Pedido enviado pra empresa.");
+  });
+}
+
+/* ---------------- Ordens de serviço ---------------- */
+function linhaOs(os){
+  const c=cliente(os.clienteId),e=equip(os.equipamentoId);
+  const quando=os.agendamento?`${fmtDataCurta(os.agendamento.data)} · ${os.agendamento.janela} · ${os.agendamento.tecnico}`
+    :"Falta agendar";
+  return `<a class="list-row cols-os" href="#/os/${os.id}">
+    <span class="cell-id">#${os.numero}</span>
+    <span class="cell-main-wrap"><span class="cell-main">${esc(c?.nome||"Cliente removido")}</span>
+      <span class="cell-sub" style="display:block">${esc(os.servico)}${e?" · "+esc(e.descricao):""}</span></span>
+    <span class="cell-when hide-mid"><span class="cell-sub">${esc(quando)}</span></span>
+    <span class="cell-status">${chip(STATUS_OS,os.status)}</span>
+    <span class="cell-value price">${brl(os.valorCent)}</span></a>`;
+}
+function screenOrdens(){
+  const lista=[...state.ordens].sort((a,b)=>b.numero-a.numero)
+    .filter(o=>filtroOs==="todos"||o.status===filtroOs);
+  const cont=st=>state.ordens.filter(o=>o.status===st).length;
+  return shell(`
+  <div class="page-head"><div><h1>Ordens de serviço</h1>
+    <p class="sub">Só entra aqui o que o cliente já aprovou.</p></div></div>
+  <div class="filters" role="group" aria-label="Filtrar por status">
+    ${[["todos","Todas",state.ordens.length],["aberta","Abertas",cont("aberta")],
+       ["agendada","Agendadas",cont("agendada")],["em_execucao","Em execução",cont("em_execucao")],
+       ["aguardando_peca","Aguardando peça",cont("aguardando_peca")],
+       ["concluida","Concluídas",cont("concluida")],["cancelada","Canceladas",cont("cancelada")]]
+      .map(([v,l,n])=>`<button class="filter ${filtroOs===v?"active":""}" data-filtro-os="${v}">${l} <span class="count">${n}</span></button>`).join("")}
+  </div>
+  <section class="card"><div class="list">
+    <div class="list-head cols-os"><span>Nº</span><span>Cliente / serviço</span><span class="hide-mid">Quando</span><span>Status</span><span class="cell-right">Valor</span></div>
+    ${lista.length?lista.map(linhaOs).join(""):`<div class="empty">Nenhuma ordem neste filtro.</div>`}
+  </div></section>`,"ordens");
+}
+function cabecalhoOs(os){
+  const c=cliente(os.clienteId);
+  return `<div class="page-head"><div><h1>OS #${os.numero} · ${esc(c?.nome||"")}</h1>
+    <p class="sub">${esc(os.servico)} · ${brl(os.valorCent)}${saldoOs(os)>0&&os.status!=="cancelada"?` · saldo ${brl(saldoOs(os))}`:""}</p></div>
+    <div class="spacer"></div>${chip(STATUS_OS,os.status)}</div>`;
+}
+function screenOs(id){
+  const os=osById(id);
+  if(!os)return shell(`<div class="empty card"><h1>Ordem não encontrada</h1>
+    <a class="btn" href="#/ordens">Voltar às ordens</a></div>`,"ordens");
+  const c=cliente(os.clienteId),e=equip(os.equipamentoId),orc=orcById(os.orcamentoId);
+  const cfg=state.config;
+  const msgCobrar=`Olá, ${c?.nome||""}! Passando sobre a OS #${os.numero} (${os.servico}): saldo de ${brl(saldoOs(os))}${cfg.pix?`. Pix: ${cfg.pix}`:""}. Qualquer dúvida me chama aqui.`;
+  return shell(`
+  ${cabecalhoOs(os)}
+  <div class="grid-2">
+    <section class="card stack"><h2>Dados do atendimento</h2>
+      <div class="kv">
+        <div><div class="k">Cliente</div><div class="v"><a href="#/cliente/${c?.id}">${esc(c?.nome||"—")}</a><br>
+          <span class="faint small">${esc(fmtFone(c?.fone))}</span></div></div>
+        <div><div class="k">Endereço</div><div class="v">${esc(c?.endereco||"—")}</div></div>
+        <div><div class="k">Equipamento</div><div class="v">${e?`<a href="#/equipamento/${e.id}">${esc(e.descricao)}</a>`:"—"}</div></div>
+        <div><div class="k">Origem</div><div class="v">${orc?`<a href="#/orcamento/${orc.id}">Orçamento #${orc.numero}</a> aprovado`:"Manual"}</div></div>
+        <div><div class="k">Agendamento</div><div class="v">${os.agendamento
+          ?`${fmtData(os.agendamento.data)} · ${esc(os.agendamento.janela)} · ${esc(os.agendamento.tecnico)}`:"Falta agendar"}</div></div>
+        <div><div class="k">Garantia</div><div class="v">${os.garantiaDias} dias${os.concluidaEm?` · até ${fmtData(addDias(os.concluidaEm,os.garantiaDias))}`:""}</div></div>
+      </div>
+      ${orc?itensHtml(orc):""}
+      <div class="row no-print">
+        <a class="btn ghost sm" href="tel:+55${soDigitos(c?.fone)}">Ligar</a>
+        <a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,`Olá, ${c?.nome||""}! Sobre a OS #${os.numero} (${os.servico})…`))}">WhatsApp</a>
+        ${c?.endereco?`<a class="btn ghost sm" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.endereco)}">Mapa</a>`:""}
+      </div>
+    </section>
+    <section class="card stack no-print"><h2>Ações</h2>
+      ${["aberta","agendada","aguardando_peca"].includes(os.status)?`
+      <form id="form-agendar" class="stack">
+        <div class="grid-3">
+          <div class="field"><label for="ag-data">Data</label>
+            <input id="ag-data" type="date" value="${os.agendamento?.data||hojeISO()}" min="${hojeISO()}"></div>
+          <div class="field"><label for="ag-janela">Janela</label>
+            <select id="ag-janela">${["08h–10h","09h–11h","11h–13h","13h–15h","15h–17h","17h–19h"]
+              .map(j=>`<option ${os.agendamento?.janela===j?"selected":""}>${j}</option>`).join("")}</select></div>
+          <div class="field"><label for="ag-tecnico">Técnico</label>
+            <select id="ag-tecnico">${cfg.tecnicos.map(t=>`<option ${os.agendamento?.tecnico===t?"selected":""}>${esc(t)}</option>`).join("")}</select></div>
+        </div>
+        <button class="btn soft" type="submit">${os.agendamento?"Reagendar":"Agendar visita"}</button>
+      </form>`:""}
+      <div class="row">
+        ${["agendada","em_execucao"].includes(os.status)?`<a class="btn" href="#/os/${os.id}/campo">Abrir execução em campo</a>`:""}
+        ${os.status==="aberta"?`<span class="notice info">Agende a visita acima pra liberar a execução em campo.</span>`:""}
+        ${os.status==="concluida"?`<a class="btn" href="#/os/${os.id}/comprovante">Ver comprovante</a>
+          <button class="btn ghost" id="reabrir">Reabrir OS</button>`:""}
+        ${["agendada","em_execucao"].includes(os.status)?`<button class="btn ghost" id="aguardar-peca">Aguardando peça</button>`:""}
+        ${os.status==="aguardando_peca"?`<button class="btn soft" id="peca-chegou">Peça chegou</button>`:""}
+        ${os.status!=="cancelada"&&os.status!=="concluida"?`<button class="btn danger" id="cancelar-os">Cancelar OS</button>`:""}
+        ${os.status==="cancelada"?`<button class="btn soft" id="reabrir">Reabrir OS</button>`:""}
+      </div>
+      <h3>Pagamento</h3>
+      <div class="kv">
+        <div><div class="k">Valor</div><div class="v">${brl(os.valorCent)}</div></div>
+        <div><div class="k">Recebido</div><div class="v">${brl(pagoOs(os))}</div></div>
+        <div><div class="k">Saldo</div><div class="v">${brl(saldoOs(os))}</div></div>
+        <div><div class="k">Vencimento</div><div class="v">${os.vencimento?fmtData(os.vencimento):"—"}</div></div>
+      </div>
+      ${os.pagamentos.length?`<div class="list">${os.pagamentos.map(p=>`<div class="att-item">
+        <div class="att-main"><div class="cell-main">${brl(p.valorCent)} · ${esc(p.forma)}</div>
+        <div class="cell-sub">${fmtData(p.data)}</div></div>
+        <button class="btn sm danger" data-estornar="${p.id}">Estornar</button></div>`).join("")}</div>`:""}
+      ${saldoOs(os)>0&&os.status!=="cancelada"?`<div class="row">
+        <button class="btn" id="registrar-pagamento">Registrar pagamento</button>
+        <a class="btn ghost" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgCobrar))}">Cobrar no WhatsApp</a>
+      </div>`:""}
+    </section>
+  </div>
+  <section class="card"><div class="card-head"><h2>Histórico</h2></div>
+    <div class="timeline">${os.historico.map(h=>`<div class="tl-item"><span class="tl-dot"></span>
+      <div><div>${esc(h.texto)}</div><div class="faint small">${fmtData(h.data)}</div></div></div>`).join("")}</div>
+  </section>`,"ordens");
+}
+async function registrarPagamento(os){
+  const saldo=saldoOs(os);
+  const valor=await confirmar({titulo:`Registrar pagamento — OS #${os.numero}`,
+    texto:`Saldo atual: ${brl(saldo)}. Pagamento parcial é aceito; o saldo atualiza na hora.`,
+    confirmarLabel:"Registrar",
+    campo:{label:"Valor recebido (R$)",inputmode:"decimal",valor:(saldo/100).toFixed(2).replace(".",","),
+      obrigatorio:true,validar:v=>{const c=parseMoney(v);
+        if(c===null||c<=0)return "Valor inválido. Ex.: 250,00";
+        if(c>saldo)return `Maior que o saldo (${brl(saldo)}).`;return null}}});
+  if(!valor)return;
+  const forma=await confirmar({titulo:"Forma de pagamento",confirmarLabel:"Confirmar",
+    campo:{label:"Forma",valor:"Pix",obrigatorio:true}});
+  if(forma===null)return;
+  const antes=snapshot();
+  const cent=parseMoney(valor);
+  os.pagamentos.push({id:uid("pag"),valorCent:cent,forma,data:hojeISO()});
+  registrar(os,`Pagamento de ${brl(cent)} recebido (${forma})`);
+  save();render();
+  toast(`Pagamento de ${brl(cent)} registrado. Saldo: ${brl(saldoOs(os))}.`,()=>restaurar(antes));
+}
+function ligarOs(id){
+  const os=osById(id);if(!os)return;
+  $("#form-agendar")?.addEventListener("submit",async e=>{
+    e.preventDefault();
+    const data=$("#ag-data").value,janela=$("#ag-janela").value,tecnico=$("#ag-tecnico").value;
+    if(!data){toast("Escolha a data da visita.");return}
+    const conflito=state.ordens.find(o=>o.id!==os.id&&o.agendamento?.data===data
+      &&o.agendamento?.janela===janela&&o.agendamento?.tecnico===tecnico
+      &&["agendada","em_execucao"].includes(o.status));
+    if(conflito){
+      const ok=await confirmar({titulo:"Conflito de agenda",
+        texto:`${tecnico} já tem a OS #${conflito.numero} (${cliente(conflito.clienteId)?.nome}) em ${fmtData(data)}, ${janela}. Agendar mesmo assim?`,
+        confirmarLabel:"Agendar mesmo assim",perigo:true});
+      if(!ok)return;
+    }
+    const antes=snapshot();
+    os.agendamento={data,janela,tecnico};
+    if(os.status==="aberta"||os.status==="aguardando_peca")os.status="agendada";
+    registrar(os,`Visita agendada: ${fmtData(data)}, ${janela} (${tecnico})`);
+    save();render();
+    toast(`Visita agendada: ${fmtData(data)}, ${janela}.`,()=>restaurar(antes));
+  });
+  $("#registrar-pagamento")?.addEventListener("click",()=>registrarPagamento(os));
+  $$("[data-estornar]").forEach(b=>b.onclick=async()=>{
+    const p=os.pagamentos.find(x=>x.id===b.dataset.estornar);if(!p)return;
+    const ok=await confirmar({titulo:"Estornar pagamento?",
+      texto:`${brl(p.valorCent)} (${p.forma}) volta pro saldo da OS #${os.numero}.`,
+      confirmarLabel:"Estornar",perigo:true});
+    if(!ok)return;
+    const antes=snapshot();
+    os.pagamentos=os.pagamentos.filter(x=>x.id!==p.id);
+    registrar(os,`Pagamento de ${brl(p.valorCent)} estornado`);
+    save();render();toast("Pagamento estornado.",()=>restaurar(antes));
+  });
+  $("#cancelar-os")?.addEventListener("click",async()=>{
+    const motivo=await confirmar({titulo:`Cancelar OS #${os.numero}?`,
+      texto:"O histórico fica guardado e dá pra reabrir depois.",
+      confirmarLabel:"Cancelar OS",perigo:true,
+      campo:{label:"Motivo",tipo:"textarea",obrigatorio:true,placeholder:"Ex.: cliente desistiu, equipamento trocado…",
+        erro:"Informe o motivo do cancelamento."}});
+    if(!motivo)return;
+    const antes=snapshot();
+    os.status="cancelada";registrar(os,`OS cancelada: ${motivo}`);
+    save();render();toast(`OS #${os.numero} cancelada.`,()=>restaurar(antes));
+  });
+  $("#reabrir")?.addEventListener("click",async()=>{
+    const ok=await confirmar({titulo:`Reabrir OS #${os.numero}?`,
+      texto:"Ela volta pra aberta e precisa ser reagendada.",confirmarLabel:"Reabrir"});
+    if(!ok)return;
+    const antes=snapshot();
+    os.status="aberta";os.agendamento=null;os.concluidaEm=null;
+    registrar(os,"OS reaberta");save();render();
+    toast(`OS #${os.numero} reaberta.`,()=>restaurar(antes));
+  });
+  $("#aguardar-peca")?.addEventListener("click",async()=>{
+    const nota=await confirmar({titulo:"Aguardando qual peça?",confirmarLabel:"Registrar",
+      campo:{label:"Peça e previsão",obrigatorio:true,placeholder:"Ex.: placa inverter — chega sexta",
+        erro:"Informe a peça."}});
+    if(!nota)return;
+    os.status="aguardando_peca";os.pecaNota=nota;
+    registrar(os,`Aguardando peça: ${nota}`);save();render();toast("OS marcada como aguardando peça.");
+  });
+  $("#peca-chegou")?.addEventListener("click",()=>{
+    os.status=os.agendamento?"agendada":"aberta";os.pecaNota=null;
+    registrar(os,"Peça chegou");save();render();toast("Peça registrada. Reagende se precisar.");
+  });
+}
+
+/* ---------------- Campo: checklist/foto/assinatura POR OS ---------------- */
+function screenCampo(id){
+  const os=osById(id);
+  if(!os)return shell(`<div class="empty card"><h1>Ordem não encontrada</h1>
+    <a class="btn" href="#/ordens">Voltar às ordens</a></div>`,"ordens");
+  const c=cliente(os.clienteId),e=equip(os.equipamentoId);
+  if(!["agendada","em_execucao"].includes(os.status)){
+    return shell(`${cabecalhoOs(os)}
+    <section class="card stack"><h2>Execução indisponível</h2>
+      <p class="muted">Esta OS está como “${esc(STATUS_OS[os.status][0])}”. Só executa OS agendada ou em execução — orçamento sem aprovação nunca entra em campo.</p>
+      <div class="row"><a class="btn" href="#/os/${os.id}">Voltar pra OS #${os.numero}</a></div>
+    </section>`,"ordens");
+  }
+  const ex=os.execucao;
+  const itens=CHECKLISTS[os.servico]||CHECKLISTS["Manutenção preventiva"];
+  return shell(`
+  ${cabecalhoOs(os)}
+  <section class="card stack">
+    <div class="kv">
+      <div><div class="k">Cliente</div><div class="v">${esc(c?.nome||"—")}</div></div>
+      <div><div class="k">Endereço</div><div class="v">${esc(c?.endereco||"—")}</div></div>
+      <div><div class="k">Equipamento</div><div class="v">${esc(e?.descricao||"—")}</div></div>
+      <div><div class="k">Visita</div><div class="v">${os.agendamento?`${fmtData(os.agendamento.data)} · ${esc(os.agendamento.janela)} · ${esc(os.agendamento.tecnico)}`:"—"}</div></div>
+    </div>
+    <div class="row no-print">
+      ${os.status==="agendada"?`<button class="btn" id="iniciar">Iniciar execução</button>`:""}
+      <a class="btn ghost sm" href="tel:+55${soDigitos(c?.fone)}">Ligar pro cliente</a>
+      ${c?.endereco?`<a class="btn ghost sm" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.endereco)}">Mapa</a>`:""}
+      <button class="btn ghost sm" id="campo-peca">Faltou peça</button>
+      <a class="btn ghost sm" href="#/os/${os.id}">Detalhe da OS</a>
+    </div>
+  </section>
+  <section class="card stack"><h2>Checklist — ${esc(os.servico)}</h2>
+    <div>${itens.map((item,i)=>`<label class="check-item">
+      <input type="checkbox" data-check="${i}" ${ex.checklist[i]?"checked":""}>
+      <span>${esc(item)}</span></label>`).join("")}</div>
+  </section>
+  <section class="card stack"><h2>Fotos do serviço</h2>
+    <div class="photo-grid">
+      ${[["fotoAntes","Antes"],["fotoDepois","Depois"]].map(([campo,label])=>`
+      <div class="photo-slot"><b>${label}</b>
+        ${ex[campo]?`<img src="${ex[campo]}" alt="Foto ${label.toLowerCase()} do serviço da OS #${os.numero}">`
+          :`<p class="muted small">Nenhuma foto ainda. A foto é reduzida no aparelho e sem localização.</p>`}
+        <label class="btn ghost sm" style="cursor:pointer">${ex[campo]?"Trocar foto":"Enviar foto "+label.toLowerCase()}
+          <input type="file" accept="image/jpeg,image/png,image/webp" data-foto="${campo}" hidden></label>
+      </div>`).join("")}
+    </div>
+  </section>
+  <section class="card stack"><h2>Aceite do cliente</h2>
+    <p class="muted small">Assinatura na tela é registro de aceite do serviço, não certificado digital.</p>
+    <canvas class="signature" id="assinatura" width="900" height="340" aria-label="Área de assinatura do cliente"></canvas>
+    <div class="row">
+      <button class="btn ghost sm" id="limpar-assinatura">Limpar assinatura</button>
+      <span class="small ${ex.assinatura?"":"faint"}" id="assinatura-status">${ex.assinatura?"Assinatura registrada nesta OS.":"Ainda sem assinatura."}</span>
+    </div>
+    <label class="check-item"><input type="checkbox" id="cliente-ausente" ${ex.clienteAusente?"checked":""}>
+      <span>Cliente ausente na conclusão (ex.: portaria/condomínio)</span></label>
+    <div class="field" id="ausente-box" ${ex.clienteAusente?"":"hidden"}>
+      <label for="ausente-motivo">Quem recebeu / motivo da ausência</label>
+      <input id="ausente-motivo" value="${esc(ex.ausenteMotivo||"")}" placeholder="Ex.: entregue ao porteiro Carlos">
+    </div>
+    <div class="field"><label for="observacoes">Observações do técnico</label>
+      <textarea id="observacoes" placeholder="Ex.: dreno desobstruído, testar em 7 dias…">${esc(ex.observacoes||"")}</textarea></div>
+    <span class="error" id="campo-erro" hidden></span>
+    <button class="btn" id="concluir" style="min-height:52px">Concluir OS #${os.numero} e gerar comprovante</button>
+  </section>`,"ordens");
+}
+function ligarCampo(id){
+  const os=osById(id);if(!os||!["agendada","em_execucao"].includes(os.status))return;
+  const ex=os.execucao;
+  $("#iniciar")?.addEventListener("click",()=>{
+    os.status="em_execucao";registrar(os,"Execução iniciada em campo");save();render();
+    toast("Execução iniciada.");
+  });
+  $$("[data-check]").forEach(cb=>cb.addEventListener("change",()=>{
+    ex.checklist[cb.dataset.check]=cb.checked;save();
+  }));
+  $$("[data-foto]").forEach(input=>input.addEventListener("change",()=>{
+    const file=input.files?.[0];if(!file)return;
+    if(!/^image\/(jpeg|png|webp)$/.test(file.type)){toast("Envie foto JPG, PNG ou WebP.");return}
+    if(file.size>12*1024*1024){toast("Foto muito grande (máx. 12 MB).");return}
+    const url=URL.createObjectURL(file);const img=new Image();
+    img.onload=()=>{
+      const max=1280,escala=Math.min(1,max/Math.max(img.width,img.height));
+      const cv=document.createElement("canvas");
+      cv.width=Math.round(img.width*escala);cv.height=Math.round(img.height*escala);
+      cv.getContext("2d").drawImage(img,0,0,cv.width,cv.height);
+      URL.revokeObjectURL(url);
+      ex[input.dataset.foto]=cv.toDataURL("image/jpeg",0.82); /* re-encoda: mata EXIF/GPS */
+      save();render();toast("Foto registrada nesta OS.");
+    };
+    img.onerror=()=>{URL.revokeObjectURL(url);toast("Não consegui ler essa foto.")};
+    img.src=url;
+  }));
+  const canvas=$("#assinatura"),ctx=canvas.getContext("2d");
+  const corTraco=()=>temaAtual()==="dark"?"#e8f0ec":"#1d2a25";
+  const desenharSalva=()=>{
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    if(ex.assinatura){const img=new Image();
+      img.onload=()=>ctx.drawImage(img,0,0,canvas.width,canvas.height);img.src=ex.assinatura}
+  };
+  desenharSalva();
+  let desenhando=false,ultimo=null;
+  const pos=e=>{const r=canvas.getBoundingClientRect();
+    return{x:(e.clientX-r.left)*canvas.width/r.width,y:(e.clientY-r.top)*canvas.height/r.height}};
+  canvas.addEventListener("pointerdown",e=>{desenhando=true;ultimo=pos(e);canvas.setPointerCapture(e.pointerId)});
+  canvas.addEventListener("pointermove",e=>{
+    if(!desenhando)return;const p=pos(e);
+    ctx.strokeStyle=corTraco();ctx.lineWidth=3.4;ctx.lineCap="round";
+    ctx.beginPath();ctx.moveTo(ultimo.x,ultimo.y);ctx.lineTo(p.x,p.y);ctx.stroke();ultimo=p;
+  });
+  const parar=()=>{if(!desenhando)return;desenhando=false;
+    ex.assinatura=canvas.toDataURL("image/png");save();
+    const st=$("#assinatura-status");if(st){st.textContent="Assinatura registrada nesta OS.";st.classList.remove("faint")}};
+  canvas.addEventListener("pointerup",parar);canvas.addEventListener("pointercancel",parar);
+  $("#limpar-assinatura")?.addEventListener("click",async()=>{
+    if(!ex.assinatura)return;
+    const ok=await confirmar({titulo:"Limpar assinatura?",confirmarLabel:"Limpar",perigo:true});
+    if(!ok)return;
+    ex.assinatura=null;save();desenharSalva();
+    const st=$("#assinatura-status");if(st)st.textContent="Ainda sem assinatura.";
+  });
+  $("#cliente-ausente")?.addEventListener("change",e=>{
+    ex.clienteAusente=e.target.checked;save();
+    $("#ausente-box").hidden=!e.target.checked;
+  });
+  $("#ausente-motivo")?.addEventListener("input",e=>{ex.ausenteMotivo=e.target.value;save()});
+  $("#observacoes")?.addEventListener("input",e=>{ex.observacoes=e.target.value;save()});
+  $("#campo-peca")?.addEventListener("click",async()=>{
+    const nota=await confirmar({titulo:"Faltou qual peça?",confirmarLabel:"Registrar",
+      campo:{label:"Peça e previsão",obrigatorio:true,placeholder:"Ex.: capacitor 35µF — chega amanhã",
+        erro:"Informe a peça."}});
+    if(!nota)return;
+    os.status="aguardando_peca";os.pecaNota=nota;
+    registrar(os,`Execução pausada — aguardando peça: ${nota}`);save();
+    location.hash="#/os/"+os.id;toast("OS pausada aguardando peça.");
+  });
+  $("#concluir")?.addEventListener("click",async()=>{
+    const itens=CHECKLISTS[os.servico]||[];
+    const faltando=itens.filter((_,i)=>!ex.checklist[i]);
+    const erroEl=$("#campo-erro");
+    const falhar=msg=>{erroEl.textContent=msg;erroEl.hidden=false;
+      erroEl.scrollIntoView({behavior:"smooth",block:"center"})};
+    if(os.status!=="em_execucao")return falhar("Inicie a execução antes de concluir.");
+    if(faltando.length)return falhar(`Checklist incompleto: falta “${faltando[0]}”${faltando.length>1?` e mais ${faltando.length-1}`:""}.`);
+    if(!ex.fotoAntes||!ex.fotoDepois)return falhar("Envie a foto do antes e a do depois pra concluir.");
+    if(!ex.assinatura&&!ex.clienteAusente)return falhar("Pegue a assinatura do cliente ou marque cliente ausente.");
+    if(ex.clienteAusente&&!ex.ausenteMotivo.trim())return falhar("Informe quem recebeu o serviço na ausência do cliente.");
+    const ok=await confirmar({titulo:`Concluir OS #${os.numero}?`,
+      texto:`Saldo de ${brl(saldoOs(os))} vence em 7 dias. O comprovante fica pronto pra enviar no WhatsApp.`,
+      confirmarLabel:"Concluir OS"});
+    if(!ok)return;
+    const antes=snapshot();
+    os.status="concluida";os.concluidaEm=hojeISO();
+    if(saldoOs(os)>0)os.vencimento=addDias(hojeISO(),7);
+    registrar(os,ex.assinatura?"Serviço concluído e assinado pelo cliente"
+      :`Serviço concluído com cliente ausente (${ex.ausenteMotivo})`);
+    save();location.hash="#/os/"+os.id+"/comprovante";
+    toast(`OS #${os.numero} concluída.`,()=>restaurar(antes));
+  });
+}
+function screenComprovante(id){
+  const os=osById(id);
+  if(!os)return shell(`<div class="empty card"><h1>Ordem não encontrada</h1>
+    <a class="btn" href="#/ordens">Voltar às ordens</a></div>`,"ordens");
+  const c=cliente(os.clienteId),e=equip(os.equipamentoId),orc=orcById(os.orcamentoId),ex=os.execucao;
+  const cfg=state.config;
+  const texto=`Comprovante ${cfg.empresa} — OS #${os.numero}\nCliente: ${c?.nome||""}\nServiço: ${os.servico}${e?` (${e.descricao})`:""}\nValor: ${brl(os.valorCent)} · Recebido: ${brl(pagoOs(os))} · Saldo: ${brl(saldoOs(os))}${os.vencimento&&saldoOs(os)>0?`\nVencimento: ${fmtData(os.vencimento)}`:""}${cfg.pix&&saldoOs(os)>0?`\nPix: ${cfg.pix}`:""}\nGarantia: ${os.garantiaDias} dias${os.concluidaEm?` (até ${fmtData(addDias(os.concluidaEm,os.garantiaDias))})`:""}`;
+  return shell(`
+  <div class="page-head"><div><h1>Comprovante — OS #${os.numero}</h1>
+    <p class="sub">${esc(cfg.empresa)} · ${esc(cfg.cidade)}</p></div>
+    <div class="spacer"></div>${chip(STATUS_OS,os.status)}</div>
+  <section class="card stack">
+    <div class="kv">
+      <div><div class="k">Cliente</div><div class="v">${esc(c?.nome||"—")}</div></div>
+      <div><div class="k">Serviço</div><div class="v">${esc(os.servico)}</div></div>
+      <div><div class="k">Equipamento</div><div class="v">${esc(e?.descricao||"—")}</div></div>
+      <div><div class="k">Conclusão</div><div class="v">${os.concluidaEm?fmtData(os.concluidaEm):"—"}</div></div>
+      <div><div class="k">Técnico</div><div class="v">${esc(os.agendamento?.tecnico||"—")}</div></div>
+      <div><div class="k">Garantia</div><div class="v">${os.garantiaDias} dias${os.concluidaEm?` · até ${fmtData(addDias(os.concluidaEm,os.garantiaDias))}`:""}</div></div>
+    </div>
+    ${orc?itensHtml(orc):""}
+    ${ex.observacoes?`<p class="muted"><b>Observações:</b> ${esc(ex.observacoes)}</p>`:""}
+    <div class="kv">
+      <div><div class="k">Valor</div><div class="v">${brl(os.valorCent)}</div></div>
+      <div><div class="k">Recebido</div><div class="v">${brl(pagoOs(os))}</div></div>
+      <div><div class="k">Saldo</div><div class="v">${brl(saldoOs(os))}${os.vencimento&&saldoOs(os)>0?` · vence ${fmtData(os.vencimento)}`:""}</div></div>
+      <div><div class="k">Aceite</div><div class="v">${ex.assinatura?"Assinado pelo cliente":ex.clienteAusente?`Cliente ausente — ${esc(ex.ausenteMotivo)}`:"Sem registro"}</div></div>
+    </div>
+    ${ex.fotoAntes||ex.fotoDepois?`<div class="photo-grid">
+      ${ex.fotoAntes?`<div class="photo-slot"><b>Antes</b><img src="${ex.fotoAntes}" alt="Foto do antes"></div>`:""}
+      ${ex.fotoDepois?`<div class="photo-slot"><b>Depois</b><img src="${ex.fotoDepois}" alt="Foto do depois"></div>`:""}
+    </div>`:""}
+    <div class="row no-print">
+      <a class="btn" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,texto))}">Enviar no WhatsApp do cliente</a>
+      <button class="btn ghost" onclick="window.print()">Imprimir / PDF</button>
+      <a class="btn ghost" href="#/os/${os.id}">Voltar pra OS</a>
+    </div>
+  </section>`,"ordens");
+}
+
+/* ---------------- Agenda ---------------- */
 function screenAgenda(){
-  const dias=[[`Hoje · ${diaSemana(0)}`,["hoje"]],[`Amanhã · ${diaSemana(1)}`,["amanhã","sexta"]]];
-  return `
-  ${head("Agenda","Janela de horário, reagendar sem apagar o histórico")}
-  <div class="dash-grid-2">
-  ${dias.map(([titulo,quandos])=>{
-    const list=state.os.filter(o=>quandos.includes(o.quando)&&o.status!=="concluida"&&o.status!=="cancelada")
-      .sort(ordemCronologica);
-    return `<div class="card"><div class="card-head"><div><h2>${titulo}</h2>
-      <p class="card-sub">${list.length} visita${list.length===1?"":"s"}</p></div></div>
-      ${list.map(o=>`<div class="row-item">
-        <span class="time-chip">${esc(o.hora)}</span>
-        <div class="row-main"><strong>${esc(o.cliente)}</strong>
-          <small>${esc(o.servico)} · OS #${o.id} · ${esc(o.tecnico)} · ${esc(o.bairro)}</small></div>
-        ${chip(o.status)}
-        <button class="btn btn-ghost btn-sm" data-reagendar="${o.id}">Reagendar</button>
-      </div>`).join("")||`<div class="empty"><strong>Sem visitas</strong>Dia livre.</div>`}
-    </div>`}).join("")}
-  </div>`;
-}
-function bindAgenda(){
-  const janelas=["09h–11h","13h–15h","15h–17h"];
-  $$("[data-reagendar]").forEach(b=>b.addEventListener("click",()=>{
-    const o=byId(+b.dataset.reagendar);
-    const next=janelas[(janelas.indexOf(o.hora)+1)%janelas.length];
-    o.hist.push([`Reagendado de ${o.hora} pra ${next}`,"agora"]);o.hora=next;
-    if(o.status==="aguardando")o.status="agendada";
-    toast(`OS #${o.id} reagendada pra ${next}. Histórico mantido.`);render()}));
+  const h=hojeISO();
+  const dias=[...Array(7)].map((_,i)=>addDias(h,i));
+  const semData=state.ordens.filter(o=>o.status==="aberta");
+  return shell(`
+  <div class="page-head"><div><h1>Agenda</h1><p class="sub">Próximos 7 dias, por data de verdade.</p></div></div>
+  ${semData.length?`<section class="card attention"><div class="card-head"><h2>Aprovadas, falta agendar (${semData.length})</h2></div>
+    ${semData.map(os=>`<div class="att-item"><div class="att-main">
+      <div class="cell-main">OS #${os.numero} · ${esc(cliente(os.clienteId)?.nome||"")}</div>
+      <div class="cell-sub">${esc(os.servico)} · ${brl(os.valorCent)}</div></div>
+      <a class="btn sm" href="#/os/${os.id}">Agendar</a></div>`).join("")}</section>`:""}
+  ${dias.map(d=>{
+    const visitas=state.ordens.filter(o=>o.agendamento?.data===d&&["agendada","em_execucao","aguardando_peca"].includes(o.status))
+      .sort((a,b)=>a.agendamento.janela.localeCompare(b.agendamento.janela));
+    return `<section class="card"><div class="card-head">
+      <h2 style="text-transform:capitalize">${d===h?"Hoje":d===addDias(h,1)?"Amanhã":fmtDataCurta(d)} · ${fmtData(d)}</h2>
+      <span class="faint small">${visitas.length} visita${visitas.length===1?"":"s"}</span></div>
+      ${visitas.length?visitas.map(os=>`<div class="att-item">
+        <span class="time-chip">${esc(os.agendamento.janela)}</span>
+        <div class="att-main"><div class="cell-main">${esc(cliente(os.clienteId)?.nome||"")}</div>
+        <div class="cell-sub">${esc(os.servico)} · OS #${os.numero} · ${esc(os.agendamento.tecnico)}</div></div>
+        ${chip(STATUS_OS,os.status)}
+        <a class="btn sm ghost" href="#/os/${os.id}">Abrir</a>
+        ${["agendada","em_execucao"].includes(os.status)?`<a class="btn sm soft" href="#/os/${os.id}/campo">Campo</a>`:""}
+      </div>`).join(""):`<p class="muted small">Sem visitas.</p>`}
+    </section>`}).join("")}`,"agenda");
 }
 
-/* ---------- 10. Página do cliente ---------- */
-function screenPublica(){
-  const o=state.os.find(x=>x.status==="aguardando")||byId(state.selected)||state.os[0];
-  const decided=o.status!=="aguardando";
-  return `
-  <div class="public-wrap">
-    <div class="public-hero">
-      <span class="brand-mark">${icon("equip")}</span>
-      <h1>${esc(state.config.empresa)}</h1>
-      <p>Orçamento #${o.id} pra ${esc(o.cliente)} · válido por ${esc(state.config.validade)}</p>
-    </div>
-    ${decided?`<div class="alert ${o.status==="cancelada"?"alert-red":"alert-green"}">${icon(o.status==="cancelada"?"alert":"check")}
-      <span><strong>${o.status==="cancelada"?"Orçamento recusado.":o.status==="concluida"?"Serviço concluído. Obrigado!":"Orçamento aprovado!"}</strong>
-      ${o.status==="agendada"||o.status==="execucao"?`Visita ${esc(o.quando)}, ${esc(o.hora)}. A gente confirma no WhatsApp.`:""}</span></div>`:""}
-    <div class="card">
-      <div class="card-head"><div><h2>${esc(o.servico)}</h2><p class="card-sub">${esc(o.equip)} · ${esc(o.bairro)}</p></div>
-        <div class="spacer"></div>${chip(o.status)}</div>
-      <div class="summary-line"><span>Serviço completo, com garantia de ${esc(o.garantia)}</span><span class="price">${brl(o.valor)}</span></div>
-      <div class="summary-line"><span>Visita</span><span class="price">${esc(o.quando)} · ${esc(o.hora)}</span></div>
-      <div class="summary-line total"><span>Total</span><span class="price">${o.valor?brl(o.valor):"Sem custo"}</span></div>
-      <p style="color:var(--muted);font-size:13.5px;margin:14px 0 0">
-        Sem instalar nada e sem criar conta. Aprovando, o valor fica fechado do jeito que está aqui.</p>
-      ${decided?"":`<div class="action-stack">
-        <button class="btn btn-primary" id="pub-aprovar">${icon("check")}Aprovar orçamento</button>
-        <button class="btn btn-ghost" id="pub-alterar">Pedir alteração</button>
-        <button class="btn btn-danger" id="pub-recusar">Recusar</button>
-      </div>`}
-    </div>
-    <p style="text-align:center;color:var(--faint);font-size:12.5px;margin-top:16px">
-      Link temporário e revogável · nenhum dado interno aparece aqui</p>
-  </div>`;
+/* ---------------- Clientes / equipamento ---------------- */
+function screenClientes(){
+  return shell(`
+  <div class="page-head"><div><h1>Clientes</h1>
+    <p class="sub">Cadastro próprio: histórico não depende de digitar o nome igual.</p></div>
+    <div class="spacer"></div><button class="btn" id="novo-cliente">+ Novo cliente</button></div>
+  <section class="card"><div class="list">
+    ${[...state.clientes].sort((a,b)=>a.nome.localeCompare(b.nome)).map(c=>{
+      const ordens=state.ordens.filter(o=>o.clienteId===c.id&&o.status!=="cancelada");
+      const saldo=state.ordens.filter(o=>o.clienteId===c.id&&ehDivida(o)).reduce((s,o)=>s+saldoOs(o),0);
+      const ultima=ordens.filter(o=>o.concluidaEm).sort((a,b)=>b.concluidaEm.localeCompare(a.concluidaEm))[0];
+      return `<a class="list-row cols-os" href="#/cliente/${c.id}">
+        <span class="cell-id"><span class="avatar">${esc(initials(c.nome))}</span></span>
+        <span class="cell-main-wrap"><span class="cell-main">${esc(c.nome)}</span>
+          <span class="cell-sub" style="display:block">${esc(fmtFone(c.fone))} · ${esc(c.endereco||"sem endereço")}</span></span>
+        <span class="cell-when hide-mid"><span class="cell-sub">${ordens.length} OS${ultima?` · último serviço ${fmtData(ultima.concluidaEm)}`:""}</span></span>
+        <span class="cell-status">${saldo>0?`<span class="chip warn">Deve ${brl(saldo)}</span>`:`<span class="chip ok">Em dia</span>`}</span>
+        <span class="cell-value"></span></a>`}).join("")}
+  </div></section>`,"clientes");
 }
-function bindPublica(){
-  const o=state.os.find(x=>x.status==="aguardando")||byId(state.selected)||state.os[0];
-  const ap=$("#pub-aprovar");if(ap)ap.addEventListener("click",()=>{
-    o.status="agendada";if(o.hora==="—")o.hora="09h–11h";if(o.quando.includes("sem resposta"))o.quando="amanhã";
-    o.hist.push(["Orçamento aprovado pelo link","agora"]);state.selected=o.id;
-    toast(`Cliente aprovou. OS #${o.id} agendada ${o.quando} ${o.hora}.`);render()});
-  const al=$("#pub-alterar");if(al)al.addEventListener("click",()=>{
-    o.hist.push(["Cliente pediu alteração","agora"]);
-    toast("Pedido de alteração registrado. Nova versão sem apagar esta.");render()});
-  const re=$("#pub-recusar");if(re)re.addEventListener("click",()=>{
-    o.status="cancelada";o.hist.push(["Orçamento recusado pelo cliente","agora"]);
-    toast("Orçamento recusado. Fica no histórico, sem insistir.");render()});
+function ligarClientes(){
+  $("#novo-cliente")?.addEventListener("click",()=>{
+    const box=abrirModal(`<h2>Novo cliente</h2>
+      <div class="field"><label for="nc-nome">Nome *</label><input id="nc-nome" autocomplete="name"></div>
+      <div class="field"><label for="nc-fone">WhatsApp *</label><input id="nc-fone" inputmode="tel" placeholder="(47) 99999-9999"></div>
+      <div class="field"><label for="nc-end">Endereço</label><input id="nc-end" placeholder="Rua, número — bairro, cidade/UF"></div>
+      <span class="error" id="nc-erro" hidden></span>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn ghost" id="nc-cancelar">Voltar</button>
+        <button class="btn" id="nc-salvar">Salvar cliente</button></div>`);
+    $("#nc-cancelar",box).onclick=fecharModal;
+    $("#nc-salvar",box).onclick=()=>{
+      const nome=$("#nc-nome",box).value.trim(),fone=soDigitos($("#nc-fone",box).value);
+      const erro=$("#nc-erro",box);
+      if(!nome){erro.textContent="Informe o nome.";erro.hidden=false;return}
+      if(fone.length<10||fone.length>11){erro.textContent="WhatsApp inválido: DDD + número.";erro.hidden=false;return}
+      if(state.clientes.some(c=>soDigitos(c.fone)===fone)){
+        erro.textContent="Já existe cliente com esse WhatsApp.";erro.hidden=false;return}
+      const c={id:uid("cli"),nome,fone,endereco:$("#nc-end",box).value.trim()};
+      state.clientes.push(c);save();fecharModal();
+      location.hash="#/cliente/"+c.id;toast("Cliente salvo.");
+    };
+  });
+}
+function screenCliente(id){
+  const c=cliente(id);
+  if(!c)return shell(`<div class="empty card"><h1>Cliente não encontrado</h1>
+    <a class="btn" href="#/clientes">Voltar aos clientes</a></div>`,"clientes");
+  const eqs=state.equipamentos.filter(e=>e.clienteId===id);
+  const orcs=state.orcamentos.filter(o=>o.clienteId===id).sort((a,b)=>b.numero-a.numero);
+  const ordens=state.ordens.filter(o=>o.clienteId===id).sort((a,b)=>b.numero-a.numero);
+  return shell(`
+  <div class="page-head"><div><h1>${esc(c.nome)}</h1>
+    <p class="sub">${esc(fmtFone(c.fone))} · ${esc(c.endereco||"sem endereço")}</p></div>
+    <div class="spacer"></div>
+    <a class="btn ghost" target="_blank" rel="noopener" href="${esc(waLink(c.fone,`Olá, ${c.nome}! Aqui é da ${state.config.empresa}.`))}">WhatsApp</a>
+    <a class="btn" href="#/novo-orcamento?cliente=${c.id}">+ Novo orçamento</a></div>
+  <section class="card"><div class="card-head"><h2>Equipamentos</h2></div>
+    ${eqs.length?`<div class="list">${eqs.map(e=>{
+      const hist=state.ordens.filter(o=>o.equipamentoId===e.id&&o.concluidaEm)
+        .sort((a,b)=>b.concluidaEm.localeCompare(a.concluidaEm));
+      return `<a class="list-row cols-os" href="#/equipamento/${e.id}">
+        <span class="cell-id">${icons.floco}</span>
+        <span class="cell-main-wrap"><span class="cell-main">${esc(e.descricao)}</span>
+        <span class="cell-sub" style="display:block">${esc(e.local||"")}</span></span>
+        <span class="cell-when hide-mid"><span class="cell-sub">${hist.length?`Último serviço ${fmtData(hist[0].concluidaEm)}`:"Sem serviço concluído"}</span></span>
+        <span class="cell-status"></span><span class="cell-value"></span></a>`}).join("")}</div>`
+      :`<div class="empty">Nenhum equipamento cadastrado ainda. Ele entra no primeiro orçamento.</div>`}
+  </section>
+  <div class="grid-2">
+    <section class="card"><div class="card-head"><h2>Ordens de serviço</h2></div>
+      <div class="list">${ordens.length?ordens.map(linhaOs).join(""):`<div class="empty">Nenhuma OS ainda.</div>`}</div></section>
+    <section class="card"><div class="card-head"><h2>Orçamentos</h2></div>
+      <div class="list">${orcs.length?orcs.map(linhaOrc).join(""):`<div class="empty">Nenhum orçamento ainda.</div>`}</div></section>
+  </div>`,"clientes");
+}
+function screenEquipamento(id){
+  const e=equip(id);
+  if(!e)return shell(`<div class="empty card"><h1>Equipamento não encontrado</h1>
+    <a class="btn" href="#/clientes">Voltar aos clientes</a></div>`,"clientes");
+  const c=cliente(e.clienteId);
+  const ordens=state.ordens.filter(o=>o.equipamentoId===id).sort((a,b)=>b.numero-a.numero);
+  const ultima=ordens.filter(o=>o.concluidaEm).sort((a,b)=>b.concluidaEm.localeCompare(a.concluidaEm))[0];
+  const proxima=ultima?addDias(ultima.concluidaEm,180):null;
+  return shell(`
+  <div class="page-head"><div><h1>${esc(e.descricao)}</h1>
+    <p class="sub">${esc(c?.nome||"")} · ${esc(e.local||"")} · histórico completo deste aparelho</p></div>
+    <div class="spacer"></div>
+    <button class="btn" id="orc-retorno">Orçamento de retorno</button></div>
+  <section class="metrics">
+    <div class="metric"><div class="label">Serviços neste aparelho</div><div class="value">${ordens.length}</div>
+      <div class="note">${ordens.filter(o=>o.status==="concluida").length} concluídos</div></div>
+    <div class="metric"><div class="label">Último serviço</div>
+      <div class="value" style="font-size:20px">${ultima?fmtData(ultima.concluidaEm):"—"}</div>
+      <div class="note">${ultima?esc(ultima.servico):"nenhum concluído"}</div></div>
+    <div class="metric"><div class="label">Próxima limpeza sugerida</div>
+      <div class="value" style="font-size:20px">${proxima?fmtData(proxima):"—"}</div>
+      <div class="note">6 meses após o último serviço — é daqui que volta cliente</div></div>
+    <div class="metric"><div class="label">Garantia vigente</div>
+      <div class="value" style="font-size:20px">${ultima&&addDias(ultima.concluidaEm,ultima.garantiaDias)>=hojeISO()
+        ?"Até "+fmtData(addDias(ultima.concluidaEm,ultima.garantiaDias)):"—"}</div>
+      <div class="note">${ultima?ultima.garantiaDias+" dias do último serviço":""}</div></div>
+  </section>
+  <section class="card"><div class="card-head"><h2>Histórico do aparelho</h2></div>
+    <div class="list">${ordens.length?ordens.map(linhaOs).join(""):`<div class="empty">Nenhum serviço neste aparelho ainda.</div>`}</div>
+  </section>`,"clientes");
+}
+function ligarEquipamento(id){
+  const e=equip(id);if(!e)return;
+  $("#orc-retorno")?.addEventListener("click",()=>{
+    const c=cliente(e.clienteId);
+    try{localStorage.setItem(DRAFT_KEY,JSON.stringify({
+      clienteId:e.clienteId,nome:c?.nome||"",fone:c?fmtFone(c.fone):"",endereco:c?.endereco||"",
+      servico:"Higienização",equipamento:e.descricao,
+      descricao:"Retorno programado: limpeza preventiva do aparelho.",
+      itens:[{desc:"Higienização completa",qtd:1,valor:""}],desconto:"",validade:7,
+      garantia:state.config.garantiaPadrao}))}catch(err){}
+    location.hash="#/novo-orcamento";
+    toast("Orçamento de retorno pré-preenchido. Confira o valor e envie.");
+  });
 }
 
-/* ---------- 11. Comprovante ---------- */
-function screenComprovante(){
-  const o=state.os.find(x=>x.status==="concluida"&&x.id===state.selected)
-    ||state.os.find(x=>x.status==="concluida")||state.os[0];
-  const msg=encodeURIComponent(`Olá! Segue o comprovante da OS #${o.id} (${o.servico}) da ${state.config.empresa}: ${brl(o.valor)}. Garantia de ${o.garantia}. Obrigado!`);
-  return `
-  ${head("Comprovante",`OS #${o.id} concluída · pronto pra mandar no WhatsApp`)}
-  <div class="public-wrap"><div class="card">
-    <div class="public-hero" style="padding-bottom:14px">
-      <span class="brand-mark">${icon("check")}</span>
-      <h1>Serviço concluído</h1><p>${esc(state.config.empresa)} · ${esc(state.config.cidade)}</p>
-    </div>
-    <div class="summary-line"><span>Cliente</span><span class="price">${esc(o.cliente)}</span></div>
-    <div class="summary-line"><span>Serviço</span><span class="price">${esc(o.servico)}</span></div>
-    <div class="summary-line"><span>Equipamento</span><span class="price">${esc(o.equip)}</span></div>
-    <div class="summary-line"><span>Garantia</span><span class="price">${esc(o.garantia)}</span></div>
-    <div class="summary-line"><span>Assinatura do cliente</span><span class="price">${state.signed?"Registrada":"—"}</span></div>
-    <div class="summary-line total"><span>Total</span><span class="price">${o.valor?brl(o.valor):"Sem custo"}</span></div>
-    <div class="summary-line"><span>Falta receber</span><span class="price">${brl(pendente(o))}</span></div>
-    <div class="action-stack no-print">
-      <a class="btn btn-primary" style="text-decoration:none" target="_blank" rel="noopener"
-         href="https://wa.me/?text=${msg}">${icon("cliente")}Enviar no WhatsApp</a>
-      <button class="btn btn-ghost" id="comp-print">Imprimir / salvar PDF</button>
-      <button class="btn btn-ghost" data-go2="hoje">Voltar pra Hoje</button>
-    </div>
-  </div></div>`;
+/* ---------------- Financeiro: dívida real separada ---------------- */
+function linhaFinanceiro(os){
+  const c=cliente(os.clienteId);
+  const atrasado=os.vencimento&&os.vencimento<hojeISO();
+  const msg=`Olá, ${c?.nome||""}! Sobre a OS #${os.numero} (${os.servico}): saldo de ${brl(saldoOs(os))}${state.config.pix?`. Pix: ${state.config.pix}`:""}. Obrigado!`;
+  return `<div class="list-row cols-fin">
+    <span class="cell-main-wrap"><a class="cell-main" href="#/os/${os.id}">OS #${os.numero} · ${esc(c?.nome||"")}</a>
+      <span class="cell-sub" style="display:block">${esc(os.servico)} · recebido ${brl(pagoOs(os))} de ${brl(os.valorCent)}</span></span>
+    <span class="cell-when hide-mid"><span class="cell-sub">${os.vencimento
+      ?(atrasado?`Venceu ${fmtData(os.vencimento)} (${diasEntre(os.vencimento,hojeISO())} dias)`:`Vence ${fmtData(os.vencimento)}`)
+      :"Sem vencimento"}</span></span>
+    <span class="cell-status">${atrasado?`<span class="chip bad">Atrasado</span>`:chip(STATUS_OS,os.status)}</span>
+    <span class="cell-value price">${brl(saldoOs(os))}</span>
+    <span class="cell-action row">
+      <a class="btn sm ghost" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msg))}">Cobrar</a>
+      <button class="btn sm" data-pagar="${os.id}">Receber</button></span></div>`;
 }
-function bindComprovante(){$("#comp-print").addEventListener("click",()=>window.print())}
+function screenFinanceiro(){
+  const dividas=state.ordens.filter(ehDivida)
+    .sort((a,b)=>(a.vencimento||"9999").localeCompare(b.vencimento||"9999"));
+  const aExecutar=state.ordens.filter(o=>["aberta","agendada","em_execucao","aguardando_peca"].includes(o.status)&&saldoOs(o)>0);
+  const emProposta=state.orcamentos.filter(o=>["enviado","visualizado"].includes(o.status));
+  const recebidoMes=state.ordens.flatMap(o=>o.pagamentos)
+    .filter(p=>p.data.slice(0,7)===hojeISO().slice(0,7)).reduce((s,p)=>s+p.valorCent,0);
+  return shell(`
+  <div class="page-head"><div><h1>Financeiro</h1>
+    <p class="sub">Dívida de verdade separada de proposta e de serviço futuro.</p></div></div>
+  <section class="metrics">
+    <div class="metric"><div class="label">A receber (dívida real)</div>
+      <div class="value">${brl(dividas.reduce((s,o)=>s+saldoOs(o),0))}</div>
+      <div class="note">${dividas.length} OS concluída/vencida com saldo</div></div>
+    <div class="metric"><div class="label">A executar (aprovado)</div>
+      <div class="value">${brl(aExecutar.reduce((s,o)=>s+saldoOs(o),0))}</div>
+      <div class="note">${aExecutar.length} OS aprovadas ainda não concluídas</div></div>
+    <div class="metric"><div class="label">Em proposta</div>
+      <div class="value">${brl(emProposta.reduce((s,o)=>s+totalOrc(o),0))}</div>
+      <div class="note">${emProposta.length} orçamentos aguardando — não é venda</div></div>
+    <div class="metric"><div class="label">Recebido neste mês</div>
+      <div class="value">${brl(recebidoMes)}</div><div class="note">pagamentos registrados</div></div>
+  </section>
+  <section class="card"><div class="card-head"><h2>A receber</h2></div>
+    <div class="list">
+      <div class="list-head cols-fin"><span>Cliente / serviço</span><span class="hide-mid">Vencimento</span><span>Status</span><span class="cell-right">Saldo</span><span></span></div>
+      ${dividas.length?dividas.map(linhaFinanceiro).join("")
+        :`<div class="empty">Ninguém devendo. Serviço concluído e pago, ou ainda a executar.</div>`}
+    </div></section>
+  ${aExecutar.length?`<section class="card"><div class="card-head"><h2>A executar (não cobrar ainda)</h2></div>
+    <div class="list">${aExecutar.map(linhaOs).join("")}</div></section>`:""}`,"financeiro");
+}
+function ligarFinanceiro(){
+  $$("[data-pagar]").forEach(b=>b.onclick=()=>{
+    const os=osById(b.dataset.pagar);if(os)registrarPagamento(os);
+  });
+}
 
-/* ---------- 12. Configurações ---------- */
+/* ---------------- Configurações ---------------- */
 function screenConfig(){
-  const c=state.config;
-  return `
-  ${head("Configurações","Dados da empresa e padrões. Login e permissões entram na próxima fase.")}
-  <div class="form-grid">
-    <form class="card" id="form-config">
-      <div class="card-head"><div><h2>Empresa</h2><p class="card-sub">Aparece no orçamento e no comprovante</p></div></div>
-      <div class="field"><label for="c-empresa">Nome da empresa</label>
-        <input id="c-empresa" value="${esc(c.empresa)}" autocomplete="organization"></div>
-      <div class="two-col">
-        <div class="field"><label for="c-cidade">Cidade / UF</label><input id="c-cidade" value="${esc(c.cidade)}"></div>
-        <div class="field"><label for="c-whats">WhatsApp da empresa</label>
-          <input id="c-whats" value="${esc(c.whats)}" inputmode="tel" autocomplete="tel"></div>
-      </div>
-      <div class="field"><label for="c-validade">Validade padrão do orçamento</label>
-        <select id="c-validade">${["3 dias","7 dias","15 dias"].map(v=>
-          `<option ${v===c.validade?"selected":""}>${v}</option>`).join("")}</select></div>
-      <div class="action-stack"><button class="btn btn-primary" type="submit">${icon("check")}Salvar configurações</button></div>
-    </form>
-    <div style="display:grid;gap:16px;min-width:0">
-      <div class="card"><div class="card-head"><div><h2>Seus dados são seus</h2>
-        <p class="card-sub">Exportar sempre, sem ficar refém do sistema</p></div></div>
-        <div class="action-stack" style="margin-top:0">
-          <button class="btn btn-ghost" id="cfg-export">Exportar tudo em JSON</button>
-        </div></div>
-      <div class="card"><div class="card-head"><div><h2>Plano (hipótese)</h2>
-        <p class="card-sub">Preço a validar com as empresas da lista</p></div></div>
-        <div class="summary-line"><span>Grátis</span><span class="price">até 10 OS/mês</span></div>
-        <div class="summary-line"><span>Entrada</span><span class="price">R$ 29,90–39,90/mês</span></div>
-        <div class="summary-line"><span>Equipe</span><span class="price">R$ 49,90–89,90/mês</span></div>
-      </div>
+  const cfg=state.config;
+  return shell(`
+  <div class="page-head"><div><h1>Configurações</h1>
+    <p class="sub">O que a empresa usa de verdade: WhatsApp, Pix, técnicos e exportação.</p></div></div>
+  <form id="form-config" class="stack">
+  <section class="card stack"><h2>Empresa</h2>
+    <div class="grid-2">
+      <div class="field"><label for="cfg-empresa">Nome da empresa</label>
+        <input id="cfg-empresa" value="${esc(cfg.empresa)}"></div>
+      <div class="field"><label for="cfg-dono">Dono / responsável</label>
+        <input id="cfg-dono" value="${esc(cfg.dono)}"></div>
+      <div class="field"><label for="cfg-whats">WhatsApp da empresa</label>
+        <input id="cfg-whats" inputmode="tel" value="${esc(fmtFone(cfg.whatsEmpresa))}"></div>
+      <div class="field"><label for="cfg-pix">Chave Pix (vai na cobrança)</label>
+        <input id="cfg-pix" value="${esc(cfg.pix)}"></div>
+      <div class="field"><label for="cfg-garantia">Garantia padrão (dias)</label>
+        <input id="cfg-garantia" type="number" min="0" max="730" value="${cfg.garantiaPadrao}"></div>
+      <div class="field"><label for="cfg-tecnicos">Técnicos (separados por vírgula)</label>
+        <input id="cfg-tecnicos" value="${esc(cfg.tecnicos.join(", "))}"></div>
     </div>
-  </div>`;
+    <div><button class="btn" type="submit">Salvar configurações</button></div>
+  </section></form>
+  <section class="card stack"><h2>Seus dados são seus</h2>
+    <p class="muted small">Exporte quando quiser, sem pedir permissão. Planilha abre no Excel; JSON é a cópia completa.</p>
+    <div class="row">
+      <button class="btn ghost" id="exportar-csv">Exportar planilha (CSV)</button>
+      <button class="btn ghost" id="exportar-json">Exportar tudo (JSON)</button>
+    </div>
+  </section>
+  <section class="card stack"><h2>Plano</h2>
+    <p class="muted">Piloto: <b>R$ 49,90/mês</b>, dono + até 3 técnicos, ordens sem teto, teste de 14 dias com tudo liberado.
+    Sem plano grátis permanente que trava no meio do mês.</p>
+    <p class="faint small">Protótipo de demonstração: dados fictícios salvos só neste aparelho, sem login/banco/host reais nesta fase.
+    Na versão real: login de provedor consolidado, permissão conferida no servidor, isolamento entre empresas e backup testado.</p>
+    <div><button class="btn danger" id="resetar">Restaurar dados de demonstração</button></div>
+  </section>`,"config");
 }
-function bindConfig(){
-  $("#form-config").addEventListener("submit",e=>{e.preventDefault();
-    state.config={empresa:$("#c-empresa").value.trim()||state.config.empresa,
-      cidade:$("#c-cidade").value.trim(),whats:$("#c-whats").value.trim(),
-      validade:$("#c-validade").value};
-    toast("Configurações salvas (protótipo: somem ao recarregar).")});
-  $("#cfg-export").addEventListener("click",()=>{
-    const blob=new Blob([JSON.stringify({empresa:state.config,os:state.os},null,2)],{type:"application/json"});
-    const a=document.createElement("a");a.href=URL.createObjectURL(blob);
-    a.download="climasul-os-export.json";a.click();URL.revokeObjectURL(a.href);
-    toast("Exportação baixada em JSON.")});
+function baixar(nome,conteudo,tipo){
+  const url=URL.createObjectURL(new Blob([conteudo],{type:tipo}));
+  const a=document.createElement("a");a.href=url;a.download=nome;a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),4000);
+}
+function ligarConfig(){
+  $("#form-config")?.addEventListener("submit",e=>{
+    e.preventDefault();
+    const cfg=state.config;
+    cfg.empresa=$("#cfg-empresa").value.trim()||cfg.empresa;
+    cfg.dono=$("#cfg-dono").value.trim()||cfg.dono;
+    cfg.whatsEmpresa=soDigitos($("#cfg-whats").value);
+    cfg.pix=$("#cfg-pix").value.trim();
+    cfg.garantiaPadrao=Math.max(0,parseInt($("#cfg-garantia").value,10)||0);
+    cfg.tecnicos=$("#cfg-tecnicos").value.split(",").map(s=>s.trim()).filter(Boolean);
+    if(!cfg.tecnicos.length)cfg.tecnicos=[cfg.dono.split(" ")[0]];
+    save();render();toast("Configurações salvas neste aparelho.");
+  });
+  $("#exportar-json")?.addEventListener("click",()=>{
+    baixar("climasul-os-export.json",JSON.stringify(state,null,2),"application/json");
+    toast("Exportação JSON gerada.");
+  });
+  $("#exportar-csv")?.addEventListener("click",()=>{
+    const linhas=[["OS","Cliente","WhatsApp","Serviço","Status","Valor","Recebido","Saldo","Vencimento"]];
+    state.ordens.forEach(os=>{const c=cliente(os.clienteId);
+      linhas.push([os.numero,c?.nome||"",fmtFone(c?.fone),os.servico,STATUS_OS[os.status][0],
+        (os.valorCent/100).toFixed(2).replace(".",","),(pagoOs(os)/100).toFixed(2).replace(".",","),
+        (saldoOs(os)/100).toFixed(2).replace(".",","),os.vencimento?fmtData(os.vencimento):""])});
+    baixar("climasul-os-ordens.csv","\ufeff"+linhas.map(l=>l.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(";")).join("\n"),"text/csv");
+    toast("Planilha gerada.");
+  });
+  $("#resetar")?.addEventListener("click",async()=>{
+    const ok=await confirmar({titulo:"Restaurar demonstração?",
+      texto:"Volta pros dados fictícios originais e apaga o que você criou neste aparelho.",
+      confirmarLabel:"Restaurar",perigo:true});
+    if(!ok)return;
+    state=seed();save();localStorage.removeItem(DRAFT_KEY);
+    location.hash="#/hoje";render();toast("Demonstração restaurada.");
+  });
 }
 
-/* ---------- render ---------- */
-const RENDER={hoje:screenHoje,nova:screenNova,lista:screenLista,detalhe:screenDetalhe,
-  campo:screenCampo,clientes:screenClientes,equipamento:screenEquipamento,
-  financeiro:screenFinanceiro,agenda:screenAgenda,publica:screenPublica,
-  comprovante:screenComprovante,config:screenConfig};
-const BIND={nova:bindNova,lista:bindLista,detalhe:bindDetalhe,campo:bindCampo,
-  equipamento:bindEquipamento,financeiro:bindFinanceiro,agenda:bindAgenda,
-  publica:bindPublica,comprovante:bindComprovante,config:bindConfig};
-function render(){
-  renderNav();
-  const el=$("#screen");
-  el.innerHTML=RENDER[state.screen]();
-  $$("[data-go2]",el).forEach(b=>b.addEventListener("click",()=>go(b.dataset.go2)));
-  bindOpen(el);
-  if(BIND[state.screen])BIND[state.screen]();
+/* ---------------- roteador ---------------- */
+function parseRota(){
+  const h=location.hash.replace(/^#\/?/,"");
+  const [caminho,query]=h.split("?");
+  const partes=caminho.split("/").filter(Boolean);
+  return{partes,params:new URLSearchParams(query||"")};
 }
+function render(){
+  fecharModal();
+  const{partes,params}=parseRota();
+  const app=$("#app");
+  let html="",ligar=null;
+  if(partes[0]==="o"&&partes[1]){html=screenPublica(partes[1]);ligar=()=>ligarPublica(partes[1])}
+  else if(!partes.length||partes[0]==="hoje"){html=screenHoje()}
+  else if(partes[0]==="orcamentos"){html=screenOrcamentos();ligar=ligarOrcamentos}
+  else if(partes[0]==="novo-orcamento"){
+    const cliId=params.get("cliente");
+    html=screenNovoOrcamento(cliId?{clienteId:cliId}:{});ligar=ligarNovoOrcamento}
+  else if(partes[0]==="orcamento"&&partes[1]){html=screenOrcamento(partes[1]);ligar=()=>ligarOrcamento(partes[1])}
+  else if(partes[0]==="ordens"){html=screenOrdens();ligar=()=>{
+    $$("[data-filtro-os]").forEach(b=>b.onclick=()=>{filtroOs=b.dataset.filtroOs;render()})}}
+  else if(partes[0]==="os"&&partes[1]&&partes[2]==="campo"){html=screenCampo(partes[1]);ligar=()=>ligarCampo(partes[1])}
+  else if(partes[0]==="os"&&partes[1]&&partes[2]==="comprovante"){html=screenComprovante(partes[1])}
+  else if(partes[0]==="os"&&partes[1]){html=screenOs(partes[1]);ligar=()=>ligarOs(partes[1])}
+  else if(partes[0]==="agenda"){html=screenAgenda()}
+  else if(partes[0]==="clientes"){html=screenClientes();ligar=ligarClientes}
+  else if(partes[0]==="cliente"&&partes[1]){html=screenCliente(partes[1])}
+  else if(partes[0]==="equipamento"&&partes[1]){html=screenEquipamento(partes[1]);ligar=()=>ligarEquipamento(partes[1])}
+  else if(partes[0]==="financeiro"){html=screenFinanceiro();ligar=ligarFinanceiro}
+  else if(partes[0]==="config"){html=screenConfig();ligar=ligarConfig}
+  else{html=screenHoje()}
+  app.innerHTML=html;
+  ligarShell();
+  if(ligar)ligar();
+  window.scrollTo(0,0);
+}
+window.addEventListener("hashchange",render);
 render();
-/* Página aberta na virada do período (meio-dia/18h/meia-noite): saudação acompanha sem recarregar */
-let saudacaoAtual=saudacao();
-setInterval(()=>{const s=saudacao();
-  if(s!==saudacaoAtual){saudacaoAtual=s;if(state.screen==="hoje")render()}},30000);
