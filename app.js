@@ -5,6 +5,16 @@ const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelect
 const brl=v=>v.toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const initials=n=>n.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase();
+/* Saudação pelo horário local do aparelho: 00–11h59 bom dia, 12–17h59 boa tarde, 18–23h59 boa noite */
+const saudacao=(d=new Date())=>{const h=d.getHours();return h<12?"Bom dia":h<18?"Boa tarde":"Boa noite"};
+const capitalizar=s=>s.charAt(0).toUpperCase()+s.slice(1);
+const dataHoje=(d=new Date())=>capitalizar(d.toLocaleDateString("pt-BR",{weekday:"long",day:"numeric",month:"long"}));
+const diaSemana=(offset=0)=>{const d=new Date();d.setDate(d.getDate()+offset);
+  return d.toLocaleDateString("pt-BR",{weekday:"long"})};
+/* Ordem cronológica da agenda: dia primeiro (hoje antes de amanhã), depois a hora */
+const ORDEM_DIA={hoje:0,"amanhã":1,sexta:2};
+const horaInicio=o=>{const m=String(o.hora).match(/\d+/);return m?+m[0]:99};
+const ordemCronologica=(a,b)=>((ORDEM_DIA[a.quando]??9)-(ORDEM_DIA[b.quando]??9))||horaInicio(a)-horaInicio(b);
 
 /* ---------- ícones SVG (sem emoji) ---------- */
 const I={
@@ -184,9 +194,9 @@ function screenHoje(){
     return `<circle cx="74" cy="74" r="58" fill="none" stroke="${STATUS[k].color}" stroke-width="17"
       stroke-dasharray="${Math.max(0,frac*364.4-3)} 364.4" stroke-dashoffset="${-off*364.4}"/>`}).join("");
   const agenda=state.os.filter(o=>["hoje","amanhã"].includes(o.quando)&&o.status!=="concluida")
-    .sort((a,b)=>a.hora.localeCompare(b.hora));
+    .sort(ordemCronologica);
   return `
-  ${head("Bom dia, Marcos","Quinta, 24 de dezembro · pendências do dia, sem caçar no WhatsApp.",
+  ${head(`${saudacao()}, Marcos`,`${dataHoje()} · pendências do dia, sem caçar no WhatsApp.`,
     `<button class="btn btn-ghost" data-go2="agenda">${icon("agenda")}Ver agenda</button>`)}
   <section class="metrics" aria-label="Resumo">
     <div class="card metric"><div class="metric-top"><span class="metric-icon mi-green">${icon("lista")}</span>
@@ -607,13 +617,13 @@ function bindFinanceiro(){
 
 /* ---------- 9. Agenda ---------- */
 function screenAgenda(){
-  const dias=[["Hoje · quinta",["hoje"]],["Amanhã · sexta",["amanhã","sexta"]]];
+  const dias=[[`Hoje · ${diaSemana(0)}`,["hoje"]],[`Amanhã · ${diaSemana(1)}`,["amanhã","sexta"]]];
   return `
   ${head("Agenda","Janela de horário, reagendar sem apagar o histórico")}
   <div class="dash-grid-2">
   ${dias.map(([titulo,quandos])=>{
     const list=state.os.filter(o=>quandos.includes(o.quando)&&o.status!=="concluida"&&o.status!=="cancelada")
-      .sort((a,b)=>a.hora.localeCompare(b.hora));
+      .sort(ordemCronologica);
     return `<div class="card"><div class="card-head"><div><h2>${titulo}</h2>
       <p class="card-sub">${list.length} visita${list.length===1?"":"s"}</p></div></div>
       ${list.map(o=>`<div class="row-item">
@@ -776,3 +786,7 @@ function render(){
   if(BIND[state.screen])BIND[state.screen]();
 }
 render();
+/* Página aberta na virada do período (meio-dia/18h/meia-noite): saudação acompanha sem recarregar */
+let saudacaoAtual=saudacao();
+setInterval(()=>{const s=saudacao();
+  if(s!==saudacaoAtual){saudacaoAtual=s;if(state.screen==="hoje")render()}},30000);
