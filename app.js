@@ -1,16 +1,15 @@
 "use strict";
-/* ClimaSul OS v4 — protótipo navegável, conserto geral da análise v2.
-   Orçamento ≠ OS. Página do cliente isolada por token (#/o/<token>).
-   Tudo amarrado ao ID certo. Dinheiro em centavos. Datas ISO.
-   Login real via Supabase Auth (fetch direto, sem biblioteca) e empresa
-   criada no banco com RLS. Dados do app ainda locais neste aparelho,
-   separados por usuário, até a migração do CRUD pro banco. */
+/* ClimaSul OS — orçamento ≠ OS, dinheiro em centavos, datas ISO.
+   Login Supabase Auth (fetch direto) e dados no banco com RLS por
+   empresa; localStorage é só cache offline. Empresa nova nasce vazia.
+   Página do cliente (#/o/<token>) ainda é local neste aparelho: link
+   entre aparelhos espera Edge Function (ver camada de dados abaixo). */
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const norm=s=>String(s??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
 const brl=cent=>(cent/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
-const uid=p=>p+"_"+Math.random().toString(36).slice(2,9);
-const token=()=>{const a=new Uint8Array(18);crypto.getRandomValues(a);return [...a].map(b=>b.toString(16).padStart(2,"0")).join("")};
+const uid=()=>crypto.randomUUID?crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,c=>{const r=Math.random()*16|0;return(c==="x"?r:(r&0x3|0x8)).toString(16)});
+const token=()=>{const a=new Uint8Array(32);crypto.getRandomValues(a);return [...a].map(b=>b.toString(16).padStart(2,"0")).join("")};
 const hojeISO=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
 const addDias=(iso,n)=>{const[a,m,d]=iso.split("-").map(Number);const dt=new Date(a,m-1,d+n);return dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0")};
 const fmtData=iso=>iso?new Date(iso+"T12:00:00").toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric"}):"—";
@@ -48,7 +47,8 @@ const icons={
 };
 const STATUS_ORC={rascunho:["Rascunho","neutral"],enviado:["Aguardando aprovação","warn"],
   visualizado:["Visualizado pelo cliente","warn"],aprovado:["Aprovado","ok"],
-  recusado:["Recusado","bad"],alteracao:["Alteração pedida","violet"],expirado:["Expirado","bad"]};
+  recusado:["Recusado","bad"],alteracao:["Alteração pedida","violet"],expirado:["Expirado","bad"],
+  cancelado:["Cancelado","bad"]};
 const STATUS_OS={aberta:["Aberta · agendar","info"],agendada:["Agendada","info"],
   em_execucao:["Em execução","violet"],aguardando_peca:["Aguardando peça","warn"],
   concluida:["Concluída","ok"],cancelada:["Cancelada","bad"]};
@@ -62,152 +62,909 @@ const CHECKLISTS={
 };
 const SERVICOS=Object.keys(CHECKLISTS);
 
-/* ---------------- estado ---------------- */
+/* ---------------- estado + camada de dados (Supabase REST) ----------------
+   Fonte da verdade: banco (RLS por empresa_id). localStorage é só cache
+   offline/fallback, separado por empresa. Empresa nova nasce VAZIA —
+   nenhum dado fictício é criado sozinho; exemplo só pelo botão em
+   Configurações, em empresa vazia, marcado "(exemplo)".
+   Mutações passam por save(): cache imediato + sync com debounce de
+   800ms por diff contra o snapshot sincronizado, em ordem de
+   dependência (clientes→equipamentos→orçamentos→versões/itens→
+   decisões→OS→visitas/execuções/checklist→pagamentos→eventos→anexos),
+   deletes na ordem inversa. Toda query filtra empresa_id além do RLS.
+   Página pública #/o/<token>: continua LOCAL (só abre neste aparelho).
+   Link entre aparelhos espera uma Edge Function no servidor chamando
+   obter_orcamento_publico/decidir_orcamento_publico — essas funções são
+   service_role e NUNCA podem ser expostas no navegador. No banco fica
+   só o SHA-256 do token (token_hash); o token cru vive só neste cache. */
 const LS_BASE="climasul-os-v3";
-/* Dados locais separados por usuário: chave = base + "-" + user id.
-   Decisão de segurança: dados antigos da chave sem usuário NÃO são
-   migrados pro primeiro que entrar (num aparelho compartilhado, isso
-   entregaria dados de um pra conta do outro). Cada usuário começa com
-   seed novo; o legado fica intacto e só a página pública do cliente
-   ainda lê dele pra links antigos continuarem abrindo. */
-let lsChave=null; /* null = sem usuário: nada é salvo */
+let lsChave=null; /* null = sem empresa ativa: nada é salvo */
 let usuario=null,sessao=null,authPronto=false,authModo="entrar",authAviso=null;
-function seed(){
+let stateEmpresaId=null,syncEmpresaId=null,limpouSeed=false,avisoDados=null;
+let syncSnapshot=new Map(),syncTimer=null,syncRodando=false,syncPendente=false;
+let syncEstado="",syncErroMsg="",avisouSyncErro=false;
+const ehUuid=v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v||""));
+const novoId=()=>crypto.randomUUID?crypto.randomUUID():
+  "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,c=>{
+    const r=Math.random()*16|0;return(c==="x"?r:(r&0x3|0x8)).toString(16)});
+const execVazia=tentativa=>({id:novoId(),tentativa:tentativa||1,checklist:{},checklistNA:{},
+  checklistIds:[],checklistMarcadoEm:{},fotoAntes:null,fotoDepois:null,assinatura:null,
+  fotoAntesAnexo:null,fotoDepoisAnexo:null,assinaturaAnexo:null,aceiteDigitado:null,
+  clienteAusente:false,ausenteMotivo:"",observacoes:"",iniciadaEm:null,concluidaEm:null,aceiteEm:null});
+function estadoVazio(empresaNome){
+  return{versao:5,clientes:[],equipamentos:[],orcamentos:[],ordens:[],seqOrc:1,seqOs:1,
+    config:{empresa:empresaNome||"",cidade:"",dono:"",whatsEmpresa:"",pix:"",
+      garantiaPadrao:90,tecnicos:["Você"],exemplo:false}};
+}
+const empresaVazia=()=>!state.clientes.length&&!state.orcamentos.length&&!state.ordens.length;
+/* Dados de exemplo: SÓ pelo botão em Configurações, em empresa vazia.
+   Nomes marcados "(exemplo)" pra nunca misturar com cliente de verdade. */
+function dadosExemplo(){
   const h=hojeISO();
   const cli=[
-    {id:"cli_padaria",nome:"Padaria Trigo Bom",fone:"47991234567",endereco:"Rua das Flores, 120 — Centro, Camboriú/SC"},
-    {id:"cli_cond",nome:"Condomínio Atlântico",fone:"47992345678",endereco:"Av. Atlântica, 900 — Tabuleiro, Camboriú/SC"},
-    {id:"cli_joao",nome:"João Pereira",fone:"47993456789",endereco:"Rua Ipê, 45 — Areias, Camboriú/SC"},
-    {id:"cli_mercado",nome:"Mercado Boa Praça",fone:"47994567890",endereco:"Praça Central, 10 — Centro, Camboriú/SC"},
-    {id:"cli_clinica",nome:"Clínica Sorriso",fone:"47995678901",endereco:"Rua XV de Novembro, 300 — Centro, Camboriú/SC"},
-    {id:"cli_resid",nome:"Residencial Atlântico",fone:"47996789012",endereco:"Rua Beira Rio, 77 — Centro, Camboriú/SC"}
+    {id:novoId(),nome:"Padaria Trigo Bom (exemplo)",fone:"47991234567",endereco:"Rua das Flores, 120 — Centro, Camboriú/SC",email:"",observacoes:""},
+    {id:novoId(),nome:"Condomínio Atlântico (exemplo)",fone:"47992345678",endereco:"Av. Atlântica, 900 — Tabuleiro, Camboriú/SC",email:"",observacoes:""},
+    {id:novoId(),nome:"João Pereira (exemplo)",fone:"47993456789",endereco:"Rua Ipê, 45 — Areias, Camboriú/SC",email:"",observacoes:""},
+    {id:novoId(),nome:"Mercado Boa Praça (exemplo)",fone:"47994567890",endereco:"Praça Central, 10 — Centro, Camboriú/SC",email:"",observacoes:""},
+    {id:novoId(),nome:"Clínica Sorriso (exemplo)",fone:"47995678901",endereco:"Rua XV de Novembro, 300 — Centro, Camboriú/SC",email:"",observacoes:""},
+    {id:novoId(),nome:"Residencial Atlântico (exemplo)",fone:"47996789012",endereco:"Rua Beira Rio, 77 — Centro, Camboriú/SC",email:"",observacoes:""}
   ];
-  const eq=[
-    {id:"eq_padaria",clienteId:"cli_padaria",descricao:"Split 18.000 BTUs · Daikin",local:"Salão"},
-    {id:"eq_cond",clienteId:"cli_cond",descricao:"Split 12.000 BTUs · LG Dual",local:"Portaria"},
-    {id:"eq_joao",clienteId:"cli_joao",descricao:"Split 9.000 BTUs · Samsung",local:"Quarto"},
-    {id:"eq_mercado",clienteId:"cli_mercado",descricao:"Split 24.000 BTUs · Midea",local:"Estoque"},
-    {id:"eq_clinica",clienteId:"cli_clinica",descricao:"Split 18.000 BTUs · Fujitsu",local:"Recepção"},
-    {id:"eq_resid",clienteId:"cli_resid",descricao:"Split 12.000 BTUs · Gree",local:"Salão de festas"}
-  ];
-  const hist=(...ev)=>ev.map(([data,texto])=>({data,texto}));
+  const eq=cli.map((c,i)=>({id:novoId(),clienteId:c.id,local:["Salão","Portaria","Quarto","Estoque","Recepção","Salão de festas"][i],
+    descricao:["Split 18.000 BTUs · Daikin","Split 12.000 BTUs · LG Dual","Split 9.000 BTUs · Samsung",
+      "Split 24.000 BTUs · Midea","Split 18.000 BTUs · Fujitsu","Split 12.000 BTUs · Gree"][i],
+    marca:"",modelo:"",numeroSerie:"",btus:null,proximaLimpezaEm:null}));
+  const hist=(...ev)=>ev.map(([data,texto])=>({id:novoId(),data,texto}));
+  const item=(desc,qtd,valorCent)=>({id:novoId(),desc,qtd,valorCent});
+  const mkOrc=(numero,ci,servico,descricao,itens,status,diasAtras)=>({
+    id:novoId(),numero,clienteId:cli[ci].id,equipamentoId:eq[ci].id,servico,descricao,itens,
+    descontoCent:0,status,token:token(),_tokenHash:null,tokenRevogadoEm:null,versao:1,
+    validadeDias:7,garantiaDias:90,criadoEm:addDias(h,-diasAtras),enviadoEm:addDias(h,-diasAtras),
+    visualizadoEm:null,decididoEm:status==="aprovado"?addDias(h,-diasAtras):null,
+    alteracaoTexto:null,recusaMotivo:null,
+    decisoes:status==="aprovado"?[{id:novoId(),decisao:"aprovado",mensagem:null,versao:1,data:addDias(h,-diasAtras)}]:[],
+    historico:hist([addDias(h,-diasAtras),"Orçamento criado"],
+      [addDias(h,-diasAtras),status==="aprovado"?"Aprovado pelo cliente":"Enviado ao cliente no WhatsApp"])});
   const orc=[
-    {id:"orc_1042",numero:1042,clienteId:"cli_padaria",equipamentoId:"eq_padaria",servico:"Higienização",
-     descricao:"Ar com cheiro forte e pingando no salão.",itens:[{desc:"Higienização completa",qtd:1,valorCent:28990},{desc:"Deslocamento",qtd:1,valorCent:10000}],
-     descontoCent:0,status:"enviado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
-     criadoEm:addDias(h,-1),enviadoEm:addDias(h,-1),historico:hist([addDias(h,-1),"Orçamento criado"],[""+addDias(h,-1),"Enviado ao cliente no WhatsApp"])},
-    {id:"orc_1041",numero:1041,clienteId:"cli_cond",equipamentoId:"eq_cond",servico:"Reparo / troca de peça",
-     descricao:"Dreno pingando na portaria.",itens:[{desc:"Desobstrução e reparo do dreno",qtd:1,valorCent:24990}],
-     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
-     criadoEm:addDias(h,-2),enviadoEm:addDias(h,-2),historico:hist([addDias(h,-2),"Orçamento criado"],[addDias(h,-2),"Aprovado pelo cliente"])},
-    {id:"orc_1040",numero:1040,clienteId:"cli_joao",equipamentoId:"eq_joao",servico:"Higienização",
-     descricao:"Higienização + verificação de gás.",itens:[{desc:"Higienização completa",qtd:1,valorCent:24990},{desc:"Verificação e complemento de gás",qtd:1,valorCent:20000}],
-     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
-     criadoEm:addDias(h,-3),enviadoEm:addDias(h,-3),historico:hist([addDias(h,-3),"Orçamento criado"],[addDias(h,-3),"Aprovado pelo cliente"])},
-    {id:"orc_1038",numero:1038,clienteId:"cli_mercado",equipamentoId:"eq_mercado",servico:"Reparo / troca de peça",
-     descricao:"Placa inverter queimada.",itens:[{desc:"Placa inverter Midea",qtd:1,valorCent:89000},{desc:"Mão de obra",qtd:1,valorCent:30000}],
-     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
-     criadoEm:addDias(h,-6),enviadoEm:addDias(h,-6),historico:hist([addDias(h,-6),"Orçamento criado"],[addDias(h,-6),"Aprovado pelo cliente"])},
-    {id:"orc_1035",numero:1035,clienteId:"cli_clinica",equipamentoId:"eq_clinica",servico:"Manutenção preventiva",
-     descricao:"Preventiva semestral.",itens:[{desc:"Manutenção preventiva completa",qtd:1,valorCent:64000}],
-     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
-     criadoEm:addDias(h,-11),enviadoEm:addDias(h,-11),historico:hist([addDias(h,-11),"Orçamento criado"],[addDias(h,-11),"Aprovado pelo cliente"])},
-    {id:"orc_1031",numero:1031,clienteId:"cli_resid",equipamentoId:"eq_resid",servico:"Reparo / troca de peça",
-     descricao:"Retorno de garantia: voltou a pingar.",itens:[{desc:"Retorno de garantia (sem custo)",qtd:1,valorCent:0}],
-     descontoCent:0,status:"aprovado",token:token(),versao:1,validadeDias:7,garantiaDias:90,
-     criadoEm:addDias(h,-1),enviadoEm:addDias(h,-1),historico:hist([addDias(h,-1),"Retorno de garantia aberto"])}
+    mkOrc(6,0,"Higienização","Ar com cheiro forte e pingando no salão.",
+      [item("Higienização completa",1,28990),item("Deslocamento",1,10000)],"enviado",1),
+    mkOrc(5,1,"Reparo / troca de peça","Dreno pingando na portaria.",
+      [item("Desobstrução e reparo do dreno",1,24990)],"aprovado",2),
+    mkOrc(4,2,"Higienização","Higienização + verificação de gás.",
+      [item("Higienização completa",1,24990),item("Verificação e complemento de gás",1,20000)],"aprovado",3),
+    mkOrc(3,3,"Reparo / troca de peça","Placa inverter queimada.",
+      [item("Placa inverter Midea",1,89000),item("Mão de obra",1,30000)],"aprovado",6),
+    mkOrc(2,4,"Manutenção preventiva","Preventiva semestral.",
+      [item("Manutenção preventiva completa",1,64000)],"aprovado",11),
+    mkOrc(1,5,"Reparo / troca de peça","Retorno de garantia: voltou a pingar.",
+      [item("Retorno de garantia (sem custo)",1,0)],"aprovado",1)
   ];
-  const execVazia=()=>({checklist:{},fotoAntes:null,fotoDepois:null,assinatura:null,clienteAusente:false,ausenteMotivo:"",observacoes:""});
+  orc.forEach(o=>{o.versoes=[{id:novoId(),versao:1,itens:JSON.parse(JSON.stringify(o.itens)),
+    descontoCent:0,totalCent:Math.max(0,o.itens.reduce((x,i)=>x+i.qtd*i.valorCent,0)),
+    criadoEm:o.criadoEm,fechadaEm:o.enviadoEm}]});
+  const mkOs=(numero,orcRef,status,agendamento,pagamentos,vencimento,concluidaEm,extra={})=>{
+    const o=orc.find(x=>x.numero===orcRef);
+    return{id:novoId(),numero,orcamentoId:o.id,clienteId:o.clienteId,equipamentoId:o.equipamentoId,
+      servico:o.servico,descricao:o.descricao,valorCent:Math.max(0,o.itens.reduce((x,i)=>x+i.qtd*i.valorCent,0)-o.descontoCent),
+      status,agendamento:agendamento?{...agendamento,visitaId:novoId()}:null,pagamentos,vencimento,
+      garantiaDias:90,execucao:execVazia(1),execucoesAnteriores:[],concluidaEm,
+      canceladaEm:null,cancelamentoMotivo:null,pecaNota:null,retornoGarantia:false,retornoDeOsId:null,
+      itensSnapshot:JSON.parse(JSON.stringify(o.itens)),descontoSnapshotCent:o.descontoCent,
+      historico:hist([o.criadoEm,"OS aberta a partir do orçamento aprovado"]),...extra}};
   const ord=[
-    {id:"os_1041",numero:1041,orcamentoId:"orc_1041",clienteId:"cli_cond",equipamentoId:"eq_cond",servico:"Reparo / troca de peça",
-     valorCent:24990,status:"agendada",agendamento:{data:h,janela:"15h–17h",tecnico:"Rafael"},
-     pagamentos:[],vencimento:null,garantiaDias:90,execucao:execVazia(),concluidaEm:null,
-     historico:hist([addDias(h,-2),"OS aberta a partir do orçamento aprovado"],[h,"Agendada para hoje, 15h–17h (Rafael)"])},
-    {id:"os_1040",numero:1040,orcamentoId:"orc_1040",clienteId:"cli_joao",equipamentoId:"eq_joao",servico:"Higienização",
-     valorCent:44990,status:"em_execucao",agendamento:{data:h,janela:"13h–15h",tecnico:"Marcos"},
-     pagamentos:[],vencimento:null,garantiaDias:90,execucao:execVazia(),concluidaEm:null,
-     historico:hist([addDias(h,-3),"OS aberta a partir do orçamento aprovado"],[h,"Execução iniciada"])},
-    {id:"os_1038",numero:1038,orcamentoId:"orc_1038",clienteId:"cli_mercado",equipamentoId:"eq_mercado",servico:"Reparo / troca de peça",
-     valorCent:119000,status:"aguardando_peca",agendamento:{data:addDias(h,2),janela:"09h–11h",tecnico:"Marcos"},
-     pagamentos:[{id:uid("pag"),valorCent:40000,forma:"Pix (sinal)",data:addDias(h,-5)}],vencimento:null,garantiaDias:90,
-     execucao:execVazia(),concluidaEm:null,pecaNota:"Placa inverter — chega em 2 dias",
-     historico:hist([addDias(h,-6),"OS aberta a partir do orçamento aprovado"],[addDias(h,-5),"Sinal de R$ 400,00 recebido"],[addDias(h,-4),"Aguardando peça: placa inverter"])},
-    {id:"os_1035",numero:1035,orcamentoId:"orc_1035",clienteId:"cli_clinica",equipamentoId:"eq_clinica",servico:"Manutenção preventiva",
-     valorCent:64000,status:"concluida",agendamento:{data:addDias(h,-9),janela:"09h–11h",tecnico:"Marcos"},
-     pagamentos:[],vencimento:addDias(h,-2),garantiaDias:90,execucao:execVazia(),concluidaEm:addDias(h,-9),
-     historico:hist([addDias(h,-11),"OS aberta a partir do orçamento aprovado"],[addDias(h,-9),"Serviço concluído e assinado pelo cliente"])},
-    {id:"os_1031",numero:1031,orcamentoId:"orc_1031",clienteId:"cli_resid",equipamentoId:"eq_resid",servico:"Reparo / troca de peça",
-     valorCent:0,status:"agendada",agendamento:{data:addDias(h,1),janela:"09h–11h",tecnico:"Marcos"},
-     pagamentos:[],vencimento:null,garantiaDias:90,execucao:execVazia(),concluidaEm:null,
-     historico:hist([addDias(h,-1),"Retorno de garantia agendado"])}
+    mkOs(5,5,"agendada",{data:h,janela:"15h–17h",tecnico:"Rafael"},[],null,null),
+    mkOs(4,4,"em_execucao",{data:h,janela:"13h–15h",tecnico:"Marcos"},[],null,null),
+    mkOs(3,3,"aguardando_peca",{data:addDias(h,2),janela:"09h–11h",tecnico:"Marcos"},
+      [{id:novoId(),valorCent:40000,forma:"Pix (sinal)",data:addDias(h,-5),estornado:false,estornadoEm:null,estornoMotivo:null}],
+      null,null,{pecaNota:"Placa inverter — chega em 2 dias"}),
+    mkOs(2,2,"concluida",{data:addDias(h,-9),janela:"09h–11h",tecnico:"Marcos"},[],addDias(h,-2),addDias(h,-9)),
+    mkOs(1,1,"agendada",{data:addDias(h,1),janela:"09h–11h",tecnico:"Marcos"},[],null,null,{retornoGarantia:true})
   ];
-  orc.forEach(o=>{o.versoes=[{versao:o.versao,itens:JSON.parse(JSON.stringify(o.itens)),descontoCent:o.descontoCent,totalCent:Math.max(0,o.itens.reduce((x,i)=>x+i.qtd*i.valorCent,0)-o.descontoCent),criadoEm:o.criadoEm}]});
-  ord.forEach(o=>{o.retornoGarantia=o.id==="os_1031";o.execucoesAnteriores=[];const oo=orc.find(x=>x.id===o.orcamentoId);o.itensSnapshot=oo?JSON.parse(JSON.stringify(oo.itens)):[];o.descontoSnapshotCent=oo?oo.descontoCent:0});
-  return {versao:4,clientes:cli,equipamentos:eq,orcamentos:orc,ordens:ord,
-    seqOrc:1043,seqOs:1042,
-    config:{empresa:"ClimaSul OS",cidade:"Camboriú/SC",dono:"Marcos Almeida",whatsEmpresa:"47999887766",
-      pix:"financeiro@climasul.example",garantiaPadrao:90,tecnicos:["Marcos","Rafael"]}};
+  ord[1].execucao.iniciadaEm=h;
+  ord[3].execucao.iniciadaEm=addDias(h,-9);ord[3].execucao.concluidaEm=addDias(h,-9);
+  return{versao:5,clientes:cli,equipamentos:eq,orcamentos:orc,ordens:ord,seqOrc:7,seqOs:6,
+    config:{empresa:"",cidade:"Camboriú/SC",dono:"Marcos Almeida (exemplo)",whatsEmpresa:"",
+      pix:"",garantiaPadrao:90,tecnicos:["Marcos","Rafael"],exemplo:true}};
 }
-function migrar(st){
+/* Seed fictício antigo (pré-banco): conta que só tem o seed intocado é
+   zerada; registro criado/editado pelo usuário é preservado e só o seed
+   intocado sem referência do usuário é removido. */
+const SEED_CLIENTES={"Padaria Trigo Bom":"47991234567","Condomínio Atlântico":"47992345678",
+  "João Pereira":"47993456789","Mercado Boa Praça":"47994567890","Clínica Sorriso":"47995678901",
+  "Residencial Atlântico":"47996789012"};
+const SEED_ORC={1042:["Higienização","enviado",38990],1041:["Reparo / troca de peça","aprovado",24990],
+  1040:["Higienização","aprovado",44990],1038:["Reparo / troca de peça","aprovado",119000],
+  1035:["Manutenção preventiva","aprovado",64000],1031:["Reparo / troca de peça","aprovado",0]};
+const SEED_OS={1041:["agendada",24990],1040:["em_execucao",44990],1038:["aguardando_peca",119000],
+  1035:["concluida",64000],1031:["agendada",0]};
+function limparSeedAntigo(st){
+  const totalO=o=>(o.itens||[]).reduce((s,i)=>s+i.qtd*i.valorCent,0)-(o.descontoCent||0);
+  const cliSeed=c=>SEED_CLIENTES[c.nome]===soDigitos(c.fone);
+  const orcSeed=o=>{const s=SEED_ORC[o.numero];return!!s&&o.servico===s[0]&&o.status===s[1]&&totalO(o)===s[2]};
+  const osSeed=o=>{const s=SEED_OS[o.numero];return!!s&&o.status===s[0]&&o.valorCent===s[1]
+    &&!(o.execucao&&(o.execucao.assinatura||o.execucao.fotoAntes||o.execucao.fotoDepois))};
+  if(!st.clientes.some(cliSeed)&&!st.orcamentos.some(orcSeed)&&!st.ordens.some(osSeed))return false;
+  const orcPreservados=new Set(st.orcamentos.filter(o=>!orcSeed(o)).map(o=>o.id));
+  const osPreservadas=st.ordens.filter(o=>!osSeed(o));
+  osPreservadas.forEach(o=>{if(o.orcamentoId)orcPreservados.add(o.orcamentoId)});
+  const cliPreservados=new Set(),eqPreservados=new Set();
+  st.orcamentos.filter(o=>orcPreservados.has(o.id)).forEach(o=>{
+    cliPreservados.add(o.clienteId);if(o.equipamentoId)eqPreservados.add(o.equipamentoId)});
+  osPreservadas.forEach(o=>{cliPreservados.add(o.clienteId);
+    if(o.equipamentoId)eqPreservados.add(o.equipamentoId)});
+  const antes=st.clientes.length+st.equipamentos.length+st.orcamentos.length+st.ordens.length;
+  st.clientes=st.clientes.filter(c=>!cliSeed(c)||cliPreservados.has(c.id));
+  /* equipamento do seed: descrição padrão ligada a cliente do seed */
+  const eqSeedDesc=["Split 18.000 BTUs · Daikin","Split 12.000 BTUs · LG Dual","Split 9.000 BTUs · Samsung",
+    "Split 24.000 BTUs · Midea","Split 18.000 BTUs · Fujitsu","Split 12.000 BTUs · Gree"];
+  const cliSeedIds=new Set(st.clientes.filter(cliSeed).map(c=>c.id));
+  st.equipamentos=st.equipamentos.filter(e=>eqPreservados.has(e.id)
+    ||!(eqSeedDesc.includes(e.descricao)&&(cliSeedIds.has(e.clienteId)
+      ||["eq_padaria","eq_cond","eq_joao","eq_mercado","eq_clinica","eq_resid"].includes(e.id)
+      ||!st.clientes.some(c=>c.id===e.clienteId))));
+  st.orcamentos=st.orcamentos.filter(o=>orcPreservados.has(o.id));
+  st.ordens=osPreservadas;
+  const depois=st.clientes.length+st.equipamentos.length+st.orcamentos.length+st.ordens.length;
+  if(depois===antes)return false;
+  const cfg=st.config||{};
+  if(cfg.dono==="Marcos Almeida")cfg.dono="";
+  if(soDigitos(cfg.whatsEmpresa)==="47999887766")cfg.whatsEmpresa="";
+  if(cfg.pix==="financeiro@climasul.example")cfg.pix="";
+  if(JSON.stringify(cfg.tecnicos)===JSON.stringify(["Marcos","Rafael"])
+    &&!st.ordens.some(o=>["Marcos","Rafael"].includes(o.agendamento?.tecnico)))cfg.tecnicos=["Você"];
+  st.seqOrc=st.orcamentos.length?Math.max(...st.orcamentos.map(o=>o.numero||0))+1:1;
+  st.seqOs=st.ordens.length?Math.max(...st.ordens.map(o=>o.numero||0))+1:1;
+  return true;
+}
+function normalizarExecucao(ex,tentativa){
+  ex=ex||execVazia(tentativa);
+  if(!ex.id)ex.id=novoId();
+  ex.tentativa=ex.tentativa||tentativa||1;
+  ex.checklist=ex.checklist||{};ex.checklistNA=ex.checklistNA||{};
+  ex.checklistIds=ex.checklistIds||[];ex.checklistMarcadoEm=ex.checklistMarcadoEm||{};
+  for(let i=0;i<12;i++)if(!ex.checklistIds[i])ex.checklistIds[i]=novoId();
+  ex.fotoAntes=ex.fotoAntes||null;ex.fotoDepois=ex.fotoDepois||null;ex.assinatura=ex.assinatura||null;
+  ex.fotoAntesAnexo=ex.fotoAntesAnexo||null;ex.fotoDepoisAnexo=ex.fotoDepoisAnexo||null;
+  ex.assinaturaAnexo=ex.assinaturaAnexo||null;
+  ex.aceiteDigitado=ex.aceiteDigitado||null;ex.clienteAusente=!!ex.clienteAusente;
+  ex.ausenteMotivo=ex.ausenteMotivo||"";ex.observacoes=ex.observacoes||"";
+  return ex;
+}
+function normalizarEstado(st){
   if(!st||!Array.isArray(st.clientes)||!Array.isArray(st.orcamentos)||!Array.isArray(st.ordens))return null;
-  st.equipamentos=st.equipamentos||[];st.config=st.config||seed().config;
-  st.seqOrc=st.seqOrc||1043;st.seqOs=st.seqOs||1042;
-  st.orcamentos.forEach(o=>{if(!Array.isArray(o.versoes)||!o.versoes.length)
-    o.versoes=[{versao:o.versao||1,itens:JSON.parse(JSON.stringify(o.itens||[])),descontoCent:o.descontoCent||0,
-      totalCent:Math.max(0,(o.itens||[]).reduce((x,i)=>x+i.qtd*i.valorCent,0)-(o.descontoCent||0)),criadoEm:o.criadoEm||hojeISO()}];
-    o.historico=o.historico||[]});
-  st.ordens.forEach(o=>{o.pagamentos=o.pagamentos||[];o.historico=o.historico||[];
-    o.execucao=o.execucao||{checklist:{},fotoAntes:null,fotoDepois:null,assinatura:null,clienteAusente:false,ausenteMotivo:"",observacoes:""};
-    o.execucao.checklistNA=o.execucao.checklistNA||{};o.execucoesAnteriores=o.execucoesAnteriores||[];
+  st.equipamentos=st.equipamentos||[];
+  st.config=Object.assign(estadoVazio().config,st.config||{});
+  if(!Array.isArray(st.config.tecnicos)||!st.config.tecnicos.length)st.config.tecnicos=["Você"];
+  st.seqOrc=st.seqOrc||1;st.seqOs=st.seqOs||1;
+  st.clientes.forEach(c=>{c.email=c.email||"";c.observacoes=c.observacoes||"";c.endereco=c.endereco||""});
+  st.equipamentos.forEach(e=>{e.local=e.local||"";e.marca=e.marca||"";e.modelo=e.modelo||"";
+    e.numeroSerie=e.numeroSerie||"";e.btus=e.btus??null;e.proximaLimpezaEm=e.proximaLimpezaEm||null});
+  st.orcamentos.forEach(o=>{
+    o.itens=o.itens||[];o.itens.forEach(i=>{if(!i.id)i.id=novoId()});
+    if(!Array.isArray(o.versoes)||!o.versoes.length)
+      o.versoes=[{id:novoId(),versao:o.versao||1,itens:JSON.parse(JSON.stringify(o.itens)),
+        descontoCent:o.descontoCent||0,criadoEm:o.criadoEm||hojeISO(),
+        fechadaEm:o.enviadoEm||null}];
+    o.versoes.forEach(v=>{if(!v.id)v.id=novoId();v.itens=v.itens||[];
+      v.itens.forEach(i=>{if(!i.id)i.id=novoId()});
+      v.totalCent=Math.max(0,v.itens.reduce((x,i)=>x+i.qtd*i.valorCent,0)-(v.descontoCent||0));
+      if(v.fechadaEm===undefined)v.fechadaEm=null});
+    o.decisoes=o.decisoes||[];o.decisoes.forEach(d=>{if(!d.id)d.id=novoId()});
+    o.historico=o.historico||[];o.historico.forEach(hx=>{if(!hx.id)hx.id=novoId()});
+    o.token=o.token||null;o._tokenHash=o._tokenHash||null;o.tokenRevogadoEm=o.tokenRevogadoEm||null;
+    o.visualizadoEm=o.visualizadoEm||null;o.decididoEm=o.decididoEm||null;
+    o.alteracaoTexto=o.alteracaoTexto||null;o.recusaMotivo=o.recusaMotivo||null;
+  });
+  st.ordens.forEach(o=>{
+    o.pagamentos=o.pagamentos||[];o.historico=o.historico||[];
+    o.historico.forEach(hx=>{if(!hx.id)hx.id=novoId()});
+    o.pagamentos.forEach(p=>{if(!p.id)p.id=novoId();p.estornado=!!p.estornado;
+      p.estornadoEm=p.estornadoEm||null;p.estornoMotivo=p.estornoMotivo||null});
+    o.execucoesAnteriores=o.execucoesAnteriores||[];
+    o.execucoesAnteriores.forEach((a,i)=>{a.execucao=normalizarExecucao(a.execucao,i+1)});
+    o.execucao=normalizarExecucao(o.execucao,o.execucoesAnteriores.length+1);
+    if(o.agendamento&&!o.agendamento.visitaId)o.agendamento.visitaId=novoId();
     if(o.retornoGarantia===undefined)o.retornoGarantia=false;
+    o.retornoDeOsId=o.retornoDeOsId||null;o.descricao=o.descricao||"";
+    o.canceladaEm=o.canceladaEm||null;o.cancelamentoMotivo=o.cancelamentoMotivo||null;
+    o.pecaNota=o.pecaNota||null;
     if(!o.itensSnapshot){const oo=st.orcamentos.find(x=>x.id===o.orcamentoId);
-      o.itensSnapshot=oo?JSON.parse(JSON.stringify(oo.itens)):[];o.descontoSnapshotCent=oo?oo.descontoCent:0}});
-  st.versao=4;return st;
+      o.itensSnapshot=oo?JSON.parse(JSON.stringify(oo.itens)):[];o.descontoSnapshotCent=oo?oo.descontoCent:0}
+  });
+  st.versao=5;return st;
 }
-let state=seed(),persistErro=null,recuperouBackup=false;
-function carregarEstado(chave){
-  try{const raw=localStorage.getItem(chave);
-    if(!raw)return{st:seed(),novo:true,recuperou:false};
-    try{const st=migrar(JSON.parse(raw));if(!st)throw new Error("formato");
-      return{st,novo:false,recuperou:false}}
-    catch(e){try{localStorage.setItem(chave+"-backup-corrompido",raw)}catch(_){ }
-      return{st:seed(),novo:true,recuperou:true}}
-  }catch(e){return{st:seed(),novo:true,recuperou:false}}
+/* IDs antigos (cli_x/orc_1042) viram uuid antes de subir pro banco. */
+function remapearIds(st){
+  const mapa=new Map();
+  const reg=id=>{if(id&&!ehUuid(id)&&!mapa.has(id))mapa.set(id,novoId())};
+  st.clientes.forEach(c=>reg(c.id));st.equipamentos.forEach(e=>{reg(e.id);reg(e.clienteId)});
+  st.orcamentos.forEach(o=>{reg(o.id);reg(o.clienteId);reg(o.equipamentoId);
+    o.itens.forEach(i=>reg(i.id));o.versoes.forEach(v=>{reg(v.id);v.itens.forEach(i=>reg(i.id))});
+    o.decisoes.forEach(d=>reg(d.id));o.historico.forEach(hx=>reg(hx.id))});
+  st.ordens.forEach(o=>{reg(o.id);reg(o.orcamentoId);reg(o.clienteId);reg(o.equipamentoId);
+    reg(o.retornoDeOsId);o.pagamentos.forEach(p=>reg(p.id));o.historico.forEach(hx=>reg(hx.id));
+    if(o.agendamento)reg(o.agendamento.visitaId);
+    [o.execucao,...o.execucoesAnteriores.map(a=>a.execucao)].forEach(ex=>{
+      reg(ex.id);(ex.checklistIds||[]).forEach(reg)})});
+  const tr=id=>id?(mapa.get(id)||id):id;
+  st.clientes.forEach(c=>c.id=tr(c.id));
+  st.equipamentos.forEach(e=>{e.id=tr(e.id);e.clienteId=tr(e.clienteId)});
+  st.orcamentos.forEach(o=>{o.id=tr(o.id);o.clienteId=tr(o.clienteId);
+    o.equipamentoId=tr(o.equipamentoId);o.itens.forEach(i=>i.id=tr(i.id));
+    o.versoes.forEach(v=>{v.id=tr(v.id);v.itens.forEach(i=>i.id=tr(i.id))});
+    o.decisoes.forEach(d=>d.id=tr(d.id));o.historico.forEach(hx=>hx.id=tr(hx.id))});
+  st.ordens.forEach(o=>{o.id=tr(o.id);o.orcamentoId=tr(o.orcamentoId);
+    o.clienteId=tr(o.clienteId);o.equipamentoId=tr(o.equipamentoId);
+    o.retornoDeOsId=tr(o.retornoDeOsId);o.pagamentos.forEach(p=>p.id=tr(p.id));
+    o.historico.forEach(hx=>hx.id=tr(hx.id));
+    if(o.agendamento)o.agendamento.visitaId=tr(o.agendamento.visitaId);
+    [o.execucao,...o.execucoesAnteriores.map(a=>a.execucao)].forEach(ex=>{
+      ex.id=tr(ex.id);ex.checklistIds=(ex.checklistIds||[]).map(tr)})});
+  return st;
 }
-function ativarEstadoDoUsuario(userId,empresaNome){
-  lsChave=LS_BASE+"-"+userId;
-  const r=carregarEstado(lsChave);
-  state=r.st;recuperouBackup=r.recuperou;persistErro=null;
-  if(r.novo&&empresaNome)state.config.empresa=empresaNome;
-  save();
+let state=estadoVazio(),persistErro=null,recuperouBackup=false;
+const chaveCache=empresaId=>LS_BASE+"-empresa-"+empresaId;
+const chaveSnapshot=empresaId=>LS_BASE+"-sync-"+empresaId;
+const chaveConfigLocal=empresaId=>LS_BASE+"-config-local-"+empresaId;
+function lerConfigLocal(empresaId){
+  try{return JSON.parse(localStorage.getItem(chaveConfigLocal(empresaId))||"{}")}catch(_){return{}}
+}
+function salvarConfigLocal(){
+  if(!syncEmpresaId)return;
+  try{localStorage.setItem(chaveConfigLocal(syncEmpresaId),JSON.stringify({
+    dono:state.config.dono,tecnicos:state.config.tecnicos,exemplo:!!state.config.exemplo}))}catch(_){ }
+}
+function lerCache(empresaId,userId){
+  const tentativas=[chaveCache(empresaId)];
+  if(userId)tentativas.push(LS_BASE+"-"+userId); /* legado por usuário */
+  for(const chave of tentativas){
+    try{const raw=localStorage.getItem(chave);if(!raw)continue;
+      const st=normalizarEstado(JSON.parse(raw));if(!st)throw new Error("formato");
+      if(limparSeedAntigo(st))limpouSeed=true;
+      return{st,chaveLegada:chave!==chaveCache(empresaId)?chave:null};
+    }catch(e){
+      try{const raw=localStorage.getItem(chave);
+        if(raw)localStorage.setItem(chave+"-backup-corrompido",raw)}catch(_){ }
+      recuperouBackup=true;
+    }
+  }
+  return{st:null,chaveLegada:null};
+}
+function salvarCache(){
+  if(!lsChave)return true;
+  try{localStorage.setItem(lsChave,JSON.stringify(state));persistErro=null;return true}
+  catch(e){persistErro="Não consegui salvar neste aparelho (espaço cheio?). Exporte em Configurações antes de fechar.";
+    return false}
+}
+function persistirSnapshot(){
+  if(!syncEmpresaId)return;
+  try{localStorage.setItem(chaveSnapshot(syncEmpresaId),
+    JSON.stringify([...syncSnapshot.entries()]))}catch(_){ }
+}
+function lerSnapshotPersistido(empresaId){
+  try{const raw=localStorage.getItem(chaveSnapshot(empresaId));
+    return raw?new Map(JSON.parse(raw)):null}catch(_){return null}
 }
 /* Página pública sem login: procura o token nos dados já salvos neste
-   aparelho (legado ou de algum usuário) sem expor o resto do app. */
+   aparelho sem expor o resto do app. Continua local até a Edge Function. */
 function estadoParaTokenPublico(tok){
-  if(state.orcamentos.some(o=>o.token===tok))return true;
+  if(state.orcamentos.some(o=>o.token&&o.token===tok))return true;
   try{for(let i=0;i<localStorage.length;i++){
     const chave=localStorage.key(i);
-    if(!chave||!chave.startsWith(LS_BASE)||chave.includes("backup"))continue;
+    if(!chave||!chave.startsWith(LS_BASE)||chave.includes("backup")
+      ||chave.includes("-sync-")||chave.includes("-config-local-")
+      ||chave.includes("rascunho")||chave.includes("pendente"))continue;
     if(chave===lsChave)continue;
-    try{const st=migrar(JSON.parse(localStorage.getItem(chave)));
-      if(st&&st.orcamentos.some(o=>o.token===tok)){state=st;lsChave=chave;return true}}
+    try{const st=normalizarEstado(JSON.parse(localStorage.getItem(chave)));
+      if(st&&st.orcamentos.some(o=>o.token&&o.token===tok)){
+        state=st;lsChave=chave;stateEmpresaId=null;syncEmpresaId=null;
+        syncSnapshot=new Map();return true}}
     catch(_){ }
   }}catch(_){ }
   return false;
 }
 let avisouPersist=false;
 function save(){
-  if(!lsChave)return true; /* sem usuário logado, não persiste nada */
-  try{localStorage.setItem(lsChave,JSON.stringify(state));persistErro=null;return true}
-  catch(e){persistErro="Não consegui salvar neste aparelho (espaço cheio?). Exporte em Configurações antes de fechar.";
-    if(!avisouPersist){avisouPersist=true;setTimeout(()=>toast(persistErro),50)}
-    return false}
+  const ok=salvarCache();
+  if(!ok&&!avisouPersist){avisouPersist=true;setTimeout(()=>toast(persistErro),50)}
+  agendarSync();
+  return ok;
 }
 window.addEventListener("storage",e=>{
   if(!lsChave||e.key!==lsChave||!e.newValue)return;
-  try{const novo=migrar(JSON.parse(e.newValue));if(novo){state=novo;render();
-    toast("Dados atualizados em outra aba foram carregados.")}}catch(_){ }
+  try{const novo=normalizarEstado(JSON.parse(e.newValue));
+    if(novo){state=novo;
+      if(syncEmpresaId){const snap=lerSnapshotPersistido(syncEmpresaId);
+        if(snap)syncSnapshot=snap}
+      render();toast("Dados atualizados em outra aba foram carregados.")}}catch(_){ }
 });
+window.addEventListener("beforeunload",()=>{
+  if(syncTimer){clearTimeout(syncTimer);sincronizarAgora().catch(()=>{})}
+});
+/* ---------- conversão state <-> linhas do banco ---------- */
+const dataDeTs=ts=>{if(!ts)return null;const d=new Date(ts);if(isNaN(d))return null;
+  return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
+const tsDeData=(iso,fimDoDia)=>{if(!iso)return null;const[a,m,d]=iso.split("-").map(Number);
+  return new Date(a,m-1,d,fimDoDia?23:12,fimDoDia?59:0,fimDoDia?59:0).toISOString()};
+const hashCache=new Map();
+async function sha256Hex(texto){
+  if(hashCache.has(texto))return hashCache.get(texto);
+  const buf=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(texto));
+  const hex=[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,"0")).join("");
+  hashCache.set(texto,hex);return hex;
+}
+const hashCurto=s=>{let h1=0xdeadbeef,h2=0x41c6ce57;
+  for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);
+    h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
+  return(h2>>>0).toString(16)+(h1>>>0).toString(16)+":"+s.length};
+const STATUS_ORC_BANCO={alteracao:"alteracao_solicitada"};
+const STATUS_ORC_APP={alteracao_solicitada:"alteracao",expirado:"enviado"};
+function achatarEstado(st,hashes){
+  const linhas=new Map();const emp=syncEmpresaId;
+  const por=(tabela,row)=>linhas.set(tabela+":"+row.id,{tabela,row});
+  const cfg=st.config,whats=soDigitos(cfg.whatsEmpresa);
+  por("empresas",{id:emp,nome:(cfg.empresa||"Minha empresa").trim(),cidade:cfg.cidade||null,
+    whatsapp:whats.length>=10&&whats.length<=15?whats:null,pix_chave:cfg.pix||null,
+    garantia_padrao_dias:Math.min(730,Math.max(0,cfg.garantiaPadrao||0))});
+  st.clientes.forEach(c=>{const fone=soDigitos(c.fone);
+    por("clientes",{id:c.id,empresa_id:emp,nome:c.nome.trim(),
+      telefone_whatsapp:fone.length>=10&&fone.length<=15?fone:null,
+      email:c.email||null,endereco:c.endereco||null,observacoes:c.observacoes||null})});
+  st.equipamentos.forEach(e=>por("equipamentos",{id:e.id,empresa_id:emp,cliente_id:e.clienteId,
+    descricao:e.descricao.trim(),marca:e.marca||null,modelo:e.modelo||null,
+    numero_serie:e.numeroSerie||null,btus:e.btus||null,local_instalacao:e.local||null,
+    proxima_limpeza_em:e.proximaLimpezaEm||null}));
+  st.orcamentos.forEach(o=>{
+    const expira=o.enviadoEm?addDias(o.enviadoEm,o.validadeDias):null;
+    por("orcamentos",{id:o.id,empresa_id:emp,numero:o.numero||null,cliente_id:o.clienteId,
+      equipamento_id:o.equipamentoId||null,servico_tipo:o.servico,descricao:o.descricao||null,
+      status:STATUS_ORC_BANCO[o.status]||o.status,versao_atual:o.versao,
+      validade_dias:Math.min(90,Math.max(1,o.validadeDias||7)),
+      garantia_dias:Math.min(730,Math.max(0,o.garantiaDias||0)),
+      enviado_em:tsDeData(o.enviadoEm),visualizado_em:tsDeData(o.visualizadoEm),
+      decidido_em:tsDeData(o.decididoEm),expira_em:expira?tsDeData(expira,true):null,
+      token_hash:hashes.get(o.id)||o._tokenHash||null,
+      token_expira_em:expira?tsDeData(expira,true):null,
+      token_revogado_em:tsDeData(o.tokenRevogadoEm)});
+    o.versoes.forEach(v=>{
+      const subtotal=v.itens.reduce((s,i)=>s+i.qtd*i.valorCent,0);
+      por("orcamento_versoes",{id:v.id,empresa_id:emp,orcamento_id:o.id,versao:v.versao,
+        subtotal_centavos:subtotal,desconto_centavos:Math.min(v.descontoCent||0,subtotal),
+        total_centavos:Math.max(0,subtotal-(v.descontoCent||0)),
+        fechada_em:tsDeData(v.fechadaEm)});
+      v.itens.forEach((i,idx)=>por("orcamento_itens",{id:i.id,empresa_id:emp,versao_id:v.id,
+        ordem:idx+1,descricao:i.desc.trim(),quantidade:Math.max(1,i.qtd||1),
+        valor_unitario_centavos:Math.max(0,i.valorCent||0)}));
+    });
+    o.decisoes.forEach(d=>{const v=o.versoes.find(x=>x.versao===d.versao)
+        ||o.versoes[o.versoes.length-1];if(!v)return;
+      por("orcamento_decisoes",{id:d.id,empresa_id:emp,orcamento_id:o.id,versao_id:v.id,
+        decisao:d.decisao,mensagem:d.mensagem||null})});
+    o.historico.forEach(hx=>por("eventos",{id:hx.id,empresa_id:emp,
+      entidade_tipo:"orcamento",entidade_id:o.id,acao:hx.texto,
+      detalhes:{texto:hx.texto},ator_user_id:usuario?usuario.id:null,
+      created_at:tsDeData(hx.data)}));
+  });
+  st.ordens.forEach(os=>{
+    por("ordens_servico",{id:os.id,empresa_id:emp,numero:os.numero||null,
+      orcamento_id:os.orcamentoId||null,
+      orcamento_versao_id:(()=>{const oo=st.orcamentos.find(x=>x.id===os.orcamentoId);
+        const v=oo&&(oo.versoes.find(x=>x.versao===oo.versao)||oo.versoes[oo.versoes.length-1]);
+        return v?v.id:null})(),
+      cliente_id:os.clienteId,equipamento_id:os.equipamentoId||null,
+      retorno_de_os_id:os.retornoDeOsId||null,retorno_garantia:!!os.retornoGarantia,
+      servico_tipo:os.servico,descricao:os.descricao||null,
+      itens_snapshot:(os.itensSnapshot||[]).map(i=>({descricao:i.desc,quantidade:i.qtd,
+        valor_unitario_centavos:i.valorCent,total_centavos:i.qtd*i.valorCent})),
+      desconto_snapshot_centavos:os.descontoSnapshotCent||0,valor_centavos:os.valorCent||0,
+      status:os.status,garantia_dias:Math.min(730,Math.max(0,os.garantiaDias||0)),
+      garantia_ate:os.concluidaEm?addDias(os.concluidaEm,os.garantiaDias||0):null,
+      vencimento:os.vencimento||null,peca_nota:os.pecaNota||null,
+      concluida_em:tsDeData(os.concluidaEm),cancelada_em:tsDeData(os.canceladaEm),
+      cancelamento_motivo:os.cancelamentoMotivo||null});
+    if(os.agendamento){
+      const[a,m,d]=os.agendamento.data.split("-").map(Number);
+      const[ini,fim]=janelaMin(os.agendamento.janela)||[9*60,11*60];
+      por("visitas",{id:os.agendamento.visitaId,empresa_id:emp,os_id:os.id,
+        tecnico_user_id:null,
+        inicio:new Date(a,m-1,d,Math.floor(ini/60),ini%60).toISOString(),
+        fim:new Date(a,m-1,d,Math.floor(fim/60),fim%60).toISOString(),
+        status:os.status==="concluida"?"realizada":os.status==="cancelada"?"cancelada":"agendada",
+        observacoes:"tecnico:"+(os.agendamento.tecnico||"")});
+    }
+    const execucoes=[...os.execucoesAnteriores.map(a=>({ex:a.execucao,arquivada:true,concluidaEm:a.concluidaEm})),
+      {ex:os.execucao,arquivada:false,concluidaEm:os.concluidaEm}];
+    execucoes.forEach(({ex,arquivada,concluidaEm})=>{
+      const temConteudo=Object.values(ex.checklist||{}).some(Boolean)
+        ||Object.values(ex.checklistNA||{}).some(Boolean)||ex.fotoAntes||ex.fotoDepois
+        ||ex.assinatura||ex.aceiteDigitado||ex.clienteAusente||(ex.observacoes||"").trim();
+      if(!arquivada&&!temConteudo&&!["em_execucao","concluida"].includes(os.status))return;
+      const motivo=(ex.ausenteMotivo||"").trim();
+      por("execucoes",{id:ex.id,empresa_id:emp,os_id:os.id,tentativa:ex.tentativa||1,
+        status:arquivada?"arquivada":os.status==="concluida"?"concluida":"em_andamento",
+        iniciada_em:tsDeData(ex.iniciadaEm||os.agendamento?.data||hojeISO()),
+        concluida_em:tsDeData(ex.concluidaEm||concluidaEm),
+        observacoes:ex.observacoes||null,
+        cliente_ausente:!!ex.clienteAusente&&motivo.length>=3,
+        ausente_motivo:ex.clienteAusente?(motivo||null):null,
+        aceite_tipo:ex.assinatura?"assinatura":ex.aceiteDigitado?"aceite_digitado"
+          :ex.clienteAusente&&motivo.length>=3?"cliente_ausente":null,
+        aceite_nome:ex.aceiteDigitado||null,
+        aceite_em:tsDeData(ex.aceiteEm||ex.concluidaEm||concluidaEm),
+        tecnico_user_id:ex._tecnicoUserId||null});
+      const rotulos=ex.checklistRotulos||CHECKLISTS[os.servico]||CHECKLISTS["Manutenção preventiva"];
+      rotulos.forEach((rotulo,i)=>{
+        const estado=ex.checklistNA&&ex.checklistNA[i]?"nao_aplica"
+          :ex.checklist&&ex.checklist[i]?"feito":"pendente";
+        por("checklist_execucao",{id:ex.checklistIds[i],empresa_id:emp,execucao_id:ex.id,
+          ordem:i+1,rotulo,estado,
+          marcado_em:estado!=="pendente"?tsDeData((ex.checklistMarcadoEm||{})[i]||hojeISO()):null,
+          marcado_por:estado!=="pendente"&&usuario?usuario.id:null});
+      });
+    });
+    os.pagamentos.forEach(p=>por("pagamentos",{id:p.id,empresa_id:emp,os_id:os.id,
+      valor_centavos:p.valorCent,forma:p.forma||"Pix",recebido_em:p.data||hojeISO(),
+      estornado_em:p.estornado?tsDeData(p.estornadoEm||hojeISO()):null,
+      estorno_motivo:p.estornado?(p.estornoMotivo||"Estornado pelo usuário"):null}));
+    os.historico.forEach(hx=>por("eventos",{id:hx.id,empresa_id:emp,
+      entidade_tipo:"os",entidade_id:os.id,acao:hx.texto,detalhes:{texto:hx.texto},
+      ator_user_id:usuario?usuario.id:null,created_at:tsDeData(hx.data)}));
+  });
+  return linhas;
+}
+function montarEstado(dados,cache){
+  const st=estadoVazio(dados.empresa?.nome||"");
+  const local=lerConfigLocal(syncEmpresaId);
+  st.config={empresa:dados.empresa?.nome||"",cidade:dados.empresa?.cidade||"",
+    dono:local.dono||cache?.config?.dono||"",
+    whatsEmpresa:dados.empresa?.whatsapp||"",pix:dados.empresa?.pix_chave||"",
+    garantiaPadrao:dados.empresa?.garantia_padrao_dias??90,
+    tecnicos:local.tecnicos?.length?local.tecnicos:(cache?.config?.tecnicos?.length?cache.config.tecnicos:["Você"]),
+    exemplo:!!local.exemplo};
+  st.clientes=dados.clientes.map(c=>({id:c.id,nome:c.nome,fone:c.telefone_whatsapp||"",
+    endereco:c.endereco||"",email:c.email||"",observacoes:c.observacoes||""}));
+  st.equipamentos=dados.equipamentos.map(e=>({id:e.id,clienteId:e.cliente_id,
+    descricao:e.descricao,local:e.local_instalacao||"",marca:e.marca||"",modelo:e.modelo||"",
+    numeroSerie:e.numero_serie||"",btus:e.btus??null,proximaLimpezaEm:e.proxima_limpeza_em||null}));
+  const itensPorVersao=new Map(),versoesPorOrc=new Map(),decisoesPorOrc=new Map();
+  dados.itens.slice().sort((a,b)=>a.ordem-b.ordem).forEach(i=>{
+    if(!itensPorVersao.has(i.versao_id))itensPorVersao.set(i.versao_id,[]);
+    itensPorVersao.get(i.versao_id).push({id:i.id,desc:i.descricao,qtd:i.quantidade,
+      valorCent:Number(i.valor_unitario_centavos)})});
+  dados.versoes.slice().sort((a,b)=>a.versao-b.versao).forEach(v=>{
+    if(!versoesPorOrc.has(v.orcamento_id))versoesPorOrc.set(v.orcamento_id,[]);
+    versoesPorOrc.get(v.orcamento_id).push({id:v.id,versao:v.versao,
+      itens:itensPorVersao.get(v.id)||[],descontoCent:Number(v.desconto_centavos),
+      totalCent:Number(v.total_centavos),criadoEm:dataDeTs(v.created_at)||hojeISO(),
+      fechadaEm:dataDeTs(v.fechada_em)})});
+  dados.decisoes.forEach(d=>{if(!decisoesPorOrc.has(d.orcamento_id))decisoesPorOrc.set(d.orcamento_id,[]);
+    const versao=(versoesPorOrc.get(d.orcamento_id)||[]).find(v=>v.id===d.versao_id);
+    decisoesPorOrc.get(d.orcamento_id).push({id:d.id,decisao:d.decisao,mensagem:d.mensagem,
+      versao:versao?versao.versao:1,data:dataDeTs(d.created_at)})});
+  const histPorEntidade=new Map();
+  dados.eventos.slice().sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)))
+    .forEach(ev=>{const chave=ev.entidade_tipo+":"+ev.entidade_id;
+      if(!histPorEntidade.has(chave))histPorEntidade.set(chave,[]);
+      histPorEntidade.get(chave).push({id:ev.id,data:dataDeTs(ev.created_at)||hojeISO(),
+        texto:ev.detalhes?.texto||ev.acao})});
+  st.orcamentos=dados.orcamentos.map(o=>{
+    const versoes=versoesPorOrc.get(o.id)||[];
+    const atual=versoes.find(v=>v.versao===o.versao_atual)||versoes[versoes.length-1]
+      ||{versao:o.versao_atual,itens:[],descontoCent:0};
+    const decisoes=decisoesPorOrc.get(o.id)||[];
+    const ultimaDecisao=decisoes[decisoes.length-1];
+    return{id:o.id,numero:Number(o.numero),clienteId:o.cliente_id,
+      equipamentoId:o.equipamento_id,servico:o.servico_tipo,descricao:o.descricao||"",
+      itens:JSON.parse(JSON.stringify(atual.itens)),descontoCent:atual.descontoCent||0,
+      status:STATUS_ORC_APP[o.status]||o.status,token:null,_tokenHash:o.token_hash||null,
+      tokenRevogadoEm:dataDeTs(o.token_revogado_em),versao:o.versao_atual,versoes,
+      validadeDias:o.validade_dias,garantiaDias:o.garantia_dias,
+      criadoEm:dataDeTs(o.created_at)||hojeISO(),enviadoEm:dataDeTs(o.enviado_em),
+      visualizadoEm:dataDeTs(o.visualizado_em),decididoEm:dataDeTs(o.decidido_em),
+      alteracaoTexto:o.status==="alteracao_solicitada"?ultimaDecisao?.mensagem||null:null,
+      recusaMotivo:o.status==="recusado"?ultimaDecisao?.mensagem||null:null,
+      decisoes,historico:histPorEntidade.get("orcamento:"+o.id)||[]}});
+  const visitasPorOs=new Map(),execPorOs=new Map(),checkPorExec=new Map(),
+    pagPorOs=new Map(),anexosPorExec=new Map();
+  dados.visitas.forEach(v=>{const atual=visitasPorOs.get(v.os_id);
+    if(!atual||String(v.inicio)>String(atual.inicio))visitasPorOs.set(v.os_id,v)});
+  dados.execucoes.slice().sort((a,b)=>a.tentativa-b.tentativa).forEach(ex=>{
+    if(!execPorOs.has(ex.os_id))execPorOs.set(ex.os_id,[]);
+    execPorOs.get(ex.os_id).push(ex)});
+  dados.checklist.slice().sort((a,b)=>a.ordem-b.ordem).forEach(c=>{
+    if(!checkPorExec.has(c.execucao_id))checkPorExec.set(c.execucao_id,[]);
+    checkPorExec.get(c.execucao_id).push(c)});
+  dados.pagamentos.forEach(p=>{if(!pagPorOs.has(p.os_id))pagPorOs.set(p.os_id,[]);
+    pagPorOs.get(p.os_id).push({id:p.id,valorCent:Number(p.valor_centavos),forma:p.forma,
+      data:p.recebido_em,estornado:!!p.estornado_em,estornadoEm:dataDeTs(p.estornado_em),
+      estornoMotivo:p.estorno_motivo})});
+  dados.anexos.forEach(a=>{if(!a.execucao_id)return;
+    if(!anexosPorExec.has(a.execucao_id))anexosPorExec.set(a.execucao_id,[]);
+    anexosPorExec.get(a.execucao_id).push(a)});
+  const montarExecucao=row=>{
+    const ex=execVazia(row.tentativa);ex.id=row.id;
+    ex.observacoes=row.observacoes||"";
+    ex.clienteAusente=!!row.cliente_ausente||!!row.ausente_motivo;
+    ex.ausenteMotivo=row.ausente_motivo||"";
+    ex.aceiteDigitado=row.aceite_tipo==="aceite_digitado"?row.aceite_nome||null:null;
+    ex.iniciadaEm=dataDeTs(row.iniciada_em);ex.concluidaEm=dataDeTs(row.concluida_em);
+    ex.aceiteEm=dataDeTs(row.aceite_em);ex._tecnicoUserId=row.tecnico_user_id||null;
+    const checks=checkPorExec.get(row.id)||[];
+    if(checks.length){ex.checklistRotulos=checks.map(c=>c.rotulo);
+      checks.forEach((c,i)=>{ex.checklistIds[i]=c.id;
+        ex.checklist[i]=c.estado==="feito";ex.checklistNA[i]=c.estado==="nao_aplica";
+        if(c.marcado_em)ex.checklistMarcadoEm[i]=dataDeTs(c.marcado_em)})}
+    (anexosPorExec.get(row.id)||[]).forEach(a=>{
+      const campo=a.tipo==="foto_antes"?"fotoAntes":a.tipo==="foto_depois"?"fotoDepois"
+        :a.tipo==="assinatura"?"assinatura":null;
+      if(campo)ex[campo+"Anexo"]={id:a.id,path:a.storage_path,mime:a.mime_type,
+        tamanho:Number(a.tamanho_bytes),hash:null}});
+    return ex;
+  };
+  st.ordens=dados.ordens.map(os=>{
+    const visita=visitasPorOs.get(os.id);
+    let agendamento=null;
+    if(visita){const ini=new Date(visita.inicio),fim=new Date(visita.fim);
+      const fmtH=d=>String(d.getHours()).padStart(2,"0")+"h"
+        +(d.getMinutes()?String(d.getMinutes()).padStart(2,"0"):"");
+      agendamento={data:dataDeTs(visita.inicio),janela:fmtH(ini)+"–"+fmtH(fim),
+        tecnico:String(visita.observacoes||"").startsWith("tecnico:")
+          ?String(visita.observacoes).slice(8):"Você",visitaId:visita.id}}
+    const execs=execPorOs.get(os.id)||[];
+    const arquivadas=execs.filter(e=>e.status==="arquivada");
+    const atualRow=execs.filter(e=>e.status!=="arquivada").pop()||execs[execs.length-1];
+    return{id:os.id,numero:Number(os.numero),orcamentoId:os.orcamento_id,
+      clienteId:os.cliente_id,equipamentoId:os.equipamento_id,servico:os.servico_tipo,
+      descricao:os.descricao||"",valorCent:Number(os.valor_centavos),status:os.status,
+      agendamento,pagamentos:pagPorOs.get(os.id)||[],vencimento:os.vencimento,
+      garantiaDias:os.garantia_dias,concluidaEm:dataDeTs(os.concluida_em),
+      canceladaEm:dataDeTs(os.cancelada_em),cancelamentoMotivo:os.cancelamento_motivo,
+      pecaNota:os.peca_nota,retornoGarantia:!!os.retorno_garantia,
+      retornoDeOsId:os.retorno_de_os_id,
+      itensSnapshot:(os.itens_snapshot||[]).map(i=>({id:novoId(),
+        desc:i.descricao??i.desc,qtd:i.quantidade??i.qtd,
+        valorCent:Number(i.valor_unitario_centavos??i.valorCent)})),
+      descontoSnapshotCent:Number(os.desconto_snapshot_centavos||0),
+      execucao:atualRow&&atualRow.status!=="arquivada"?montarExecucao(atualRow)
+        :execVazia(arquivadas.length+1),
+      execucoesAnteriores:arquivadas.map(row=>({arquivadaEm:dataDeTs(row.updated_at),
+        concluidaEm:dataDeTs(row.concluida_em),execucao:montarExecucao(row)})),
+      historico:histPorEntidade.get("os:"+os.id)||[]}});
+  const maxOrc=st.orcamentos.reduce((m,o)=>Math.max(m,o.numero||0),0);
+  const maxOs=st.ordens.reduce((m,o)=>Math.max(m,o.numero||0),0);
+  st.seqOrc=Math.max(Number(dados.contador?.proximo_orcamento||1),maxOrc+1);
+  st.seqOs=Math.max(Number(dados.contador?.proximo_os||1),maxOs+1);
+  return normalizarEstado(st);
+}
+/* ---------- REST + sync ---------- */
+function erroSync(status,dados){
+  const codigo=String(dados?.code||"");
+  let msg="Não consegui salvar no banco agora. Suas alterações estão neste aparelho e vou tentar de novo.";
+  if(status===401)msg="Sua sessão expirou. Entre de novo pra salvar no banco.";
+  else if(status===403||codigo==="42501")msg="Seu papel nesta empresa não permite salvar isso. Fale com o dono da empresa.";
+  else if(codigo==="23P01")msg="Conflito de agenda no banco: esse técnico já tem visita nesse horário.";
+  else if(codigo==="23505")msg="Já existe um registro igual no banco (número ou dado duplicado). Atualize a página e confira.";
+  else if(codigo==="23503")msg="Um registro ligado a outro foi removido. Atualize a página e confira.";
+  else if(codigo==="23514"||status===400||status===422)msg="Algum dado não passou na conferência do banco. Confira os campos e tente de novo.";
+  const e=new Error(msg);e.status=status;e.codigo=codigo;return e;
+}
+async function rest(tabela,metodo,query,body,prefer){
+  const r=await sbFetch("/rest/v1/"+tabela+(query||""),{method:metodo,body,
+    headers:prefer?{Prefer:prefer}:undefined});
+  if(!r.ok)throw erroSync(r.status,r.dados);
+  return r.dados;
+}
+async function buscarTabela(tabela){
+  const linhas=[];let offset=0;
+  while(true){
+    const r=await sbFetch("/rest/v1/"+tabela+"?empresa_id=eq."+encodeURIComponent(syncEmpresaId)
+      +"&select=*&order=created_at.asc&limit=1000&offset="+offset);
+    if(!r.ok)throw erroSync(r.status,r.dados);
+    const pagina=Array.isArray(r.dados)?r.dados:[];
+    linhas.push(...pagina);
+    if(pagina.length<1000)break;
+    offset+=1000;
+  }
+  return linhas;
+}
+async function buscarTudo(){
+  const[empresa,contador,clientes,equipamentos,orcamentos,versoes,itens,decisoes,
+    ordens,visitas,execucoes,checklist,pagamentos,anexos,eventos]=await Promise.all([
+    sbFetch("/rest/v1/empresas?id=eq."+encodeURIComponent(syncEmpresaId)+"&select=*")
+      .then(r=>{if(!r.ok)throw erroSync(r.status,r.dados);return r.dados?.[0]||null}),
+    sbFetch("/rest/v1/empresa_contadores?empresa_id=eq."+encodeURIComponent(syncEmpresaId)+"&select=*")
+      .then(r=>{if(!r.ok)throw erroSync(r.status,r.dados);return r.dados?.[0]||null}),
+    buscarTabela("clientes"),buscarTabela("equipamentos"),buscarTabela("orcamentos"),
+    buscarTabela("orcamento_versoes"),buscarTabela("orcamento_itens"),
+    buscarTabela("orcamento_decisoes"),buscarTabela("ordens_servico"),
+    buscarTabela("visitas"),buscarTabela("execucoes"),buscarTabela("checklist_execucao"),
+    buscarTabela("pagamentos"),buscarTabela("anexos"),buscarTabela("eventos")]);
+  return{empresa,contador,clientes,equipamentos,orcamentos,versoes,itens,decisoes,
+    ordens,visitas,execucoes,checklist,pagamentos,anexos,eventos};
+}
+function setSyncEstado(estado,msg){
+  syncEstado=estado;syncErroMsg=msg||"";
+  const el=document.querySelector("#sync-status");
+  if(el){el.textContent=estado==="salvando"?"Salvando…":estado==="salvo"?"Salvo"
+      :estado==="erro"?"Erro ao salvar — tocar pra tentar de novo":"";
+    el.className="sync-status "+estado;el.hidden=!estado}
+}
+function agendarSync(){
+  if(!syncEmpresaId||stateEmpresaId!==syncEmpresaId||!sessao||!usuario)return;
+  if(syncTimer)clearTimeout(syncTimer);
+  setSyncEstado("salvando");
+  syncTimer=setTimeout(()=>{syncTimer=null;sincronizarAgora().catch(()=>{})},800);
+}
+const ORDEM_TABELAS=["empresas","clientes","equipamentos","orcamentos","orcamento_versoes",
+  "orcamento_itens","orcamento_decisoes","ordens_servico","visitas","execucoes",
+  "checklist_execucao","pagamentos","eventos"];
+const SEM_DELETE=new Set(["orcamento_decisoes","eventos","pagamentos","empresas"]);
+const igualRow=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function payloadRow(tabela,row,insert){
+  const p={...row};
+  if(insert&&(tabela==="orcamentos"||tabela==="ordens_servico"))delete p.numero;
+  if(!insert)delete p.numero;
+  if(tabela==="orcamento_versoes"&&insert)p.fechada_em=null;
+  return p;
+}
+async function sincronizarAgora(){
+  if(!syncEmpresaId||stateEmpresaId!==syncEmpresaId||!sessao||!usuario)return false;
+  if(syncRodando){syncPendente=true;return false}
+  syncRodando=true;setSyncEstado("salvando");
+  try{
+    normalizarEstado(state);
+    const hashes=new Map();
+    await Promise.all(state.orcamentos.filter(o=>o.token)
+      .map(async o=>hashes.set(o.id,await sha256Hex(o.token))));
+    const atual=achatarEstado(state,hashes);
+    const versaoFechadaSnapshot=new Set();
+    syncSnapshot.forEach(({tabela,row})=>{
+      if(tabela==="orcamento_versoes"&&row.fechada_em)versaoFechadaSnapshot.add(row.id)});
+    /* inserts em lote por tabela, na ordem de dependência */
+    for(const tabela of ORDEM_TABELAS){
+      const novos=[...atual.values()].filter(({tabela:t,row})=>t===tabela
+        &&!syncSnapshot.has(tabela+":"+row.id));
+      const inseriveis=novos.filter(({row})=>!(tabela==="orcamento_itens"
+        &&versaoFechadaSnapshot.has(row.versao_id)));
+      if(tabela==="empresas"||!inseriveis.length)continue;
+      inseriveis.sort((a,b)=>(a.row.numero||0)-(b.row.numero||0));
+      let retorno;
+      try{
+        retorno=await rest(tabela,"POST","",inseriveis.map(({row})=>payloadRow(tabela,row,true)),
+          "return=representation");
+      }catch(e){
+        if(e.status!==409||!["orcamentos","ordens_servico"].includes(tabela))throw e;
+        /* conflito de número: número é do trigger; tenta de novo sem número */
+        retorno=await rest(tabela,"POST","",inseriveis.map(({row})=>payloadRow(tabela,row,true)),
+          "return=representation");
+      }
+      const porId=new Map((Array.isArray(retorno)?retorno:[]).map(r=>[r.id,r]));
+      inseriveis.forEach(({row})=>{
+        const salvo=porId.get(row.id);
+        const final={...row};
+        if(salvo&&salvo.numero!=null){
+          final.numero=Number(salvo.numero);
+          const alvo=tabela==="orcamentos"?state.orcamentos.find(o=>o.id===row.id)
+            :tabela==="ordens_servico"?state.ordens.find(o=>o.id===row.id):null;
+          if(alvo){alvo.numero=final.numero;
+            if(tabela==="orcamentos")state.seqOrc=Math.max(state.seqOrc,final.numero+1);
+            else state.seqOs=Math.max(state.seqOs,final.numero+1)}
+        }
+        if(tabela==="orcamento_versoes")final.fechada_em=null;
+        syncSnapshot.set(tabela+":"+row.id,{tabela,row:final});
+      });
+    }
+    /* updates (versão fechada é imutável: não tenta alterar) */
+    for(const tabela of ORDEM_TABELAS){
+      for(const{tabela:t,row}of atual.values()){
+        if(t!==tabela)continue;
+        const antes=syncSnapshot.get(tabela+":"+row.id);
+        if(!antes||igualRow(antes.row,row))continue;
+        if(tabela==="eventos"||tabela==="orcamento_decisoes")continue; /* append-only */
+        if(tabela==="orcamento_versoes"&&antes.row.fechada_em)continue;
+        if(tabela==="orcamento_itens"&&versaoFechadaSnapshot.has(row.versao_id))continue;
+        const filtro=tabela==="empresas"
+          ?"?id=eq."+encodeURIComponent(row.id)
+          :"?id=eq."+encodeURIComponent(row.id)+"&empresa_id=eq."+encodeURIComponent(syncEmpresaId);
+        const retorno=await rest(tabela,"PATCH",filtro,payloadRow(tabela,row,false),
+          "return=representation");
+        if(Array.isArray(retorno)&&!retorno.length)
+          throw erroSync(403,{code:"42501"});
+        syncSnapshot.set(tabela+":"+row.id,{tabela,row:{...row}});
+      }
+    }
+    /* deletes na ordem inversa; append-only não apaga (decisões/eventos/
+       pagamentos: desfazer local não apaga do banco, volta no próximo load) */
+    for(const tabela of[...ORDEM_TABELAS].reverse()){
+      if(SEM_DELETE.has(tabela))continue;
+      for(const[chave,{tabela:t,row}]of[...syncSnapshot.entries()]){
+        if(t!==tabela||atual.has(chave))continue;
+        if(tabela==="orcamento_versoes"&&row.fechada_em)continue;
+        if(tabela==="orcamento_itens"&&versaoFechadaSnapshot.has(row.versao_id))continue;
+        const retornoDel=await rest(tabela,"DELETE","?id=eq."+encodeURIComponent(row.id)
+          +"&empresa_id=eq."+encodeURIComponent(syncEmpresaId),undefined,"return=representation");
+        if(Array.isArray(retornoDel)&&!retornoDel.length)throw erroSync(403,{code:"42501"});
+        syncSnapshot.delete(chave);
+      }
+    }
+    await sincronizarAnexos();
+    persistirSnapshot();salvarCache();
+    setSyncEstado("salvo");avisouSyncErro=false;
+    if(syncPendente){syncPendente=false;syncRodando=false;return sincronizarAgora()}
+    return true;
+  }catch(e){
+    persistirSnapshot();salvarCache();
+    const msg=e instanceof TypeError
+      ?"Sem conexão: alterações salvas neste aparelho, sobem quando a internet voltar."
+      :(e.message||"Não consegui salvar no banco agora.");
+    setSyncEstado("erro",msg);
+    if(!avisouSyncErro){avisouSyncErro=true;toast(msg)}
+    return false;
+  }finally{syncRodando=false}
+}
+/* Fotos/assinatura: Storage privado os-anexos + linha em anexos.
+   Se não subir, indicador mostra erro e tenta de novo — nunca some calado. */
+function anexosDesejados(){
+  const lista=[];
+  state.ordens.forEach(os=>{
+    const execs=[...os.execucoesAnteriores.map(a=>a.execucao),os.execucao];
+    execs.forEach(ex=>{
+      [["fotoAntes","foto_antes"],["fotoDepois","foto_depois"],["assinatura","assinatura"]]
+        .forEach(([campo,tipo])=>{
+          const valor=ex[campo],meta=ex[campo+"Anexo"];
+          if(!valor)return;
+          if(typeof valor==="string"&&valor.startsWith("data:")){
+            const hash=hashCurto(valor);
+            if(meta&&meta.hash===hash){lista.push({ex,campo,tipo,osId:os.id,meta,valor:null});return}
+            const mime=valor.slice(5,valor.indexOf(";"))||"image/jpeg";
+            const ext=mime==="image/png"?"png":mime==="image/webp"?"webp":"jpg";
+            const id=novoId();
+            const novoMeta={id,path:syncEmpresaId+"/"+os.id+"/"+tipo+"-"+id+"."+ext,
+              mime,tamanho:Math.floor(valor.length*3/4),hash,pendente:true};
+            lista.push({ex,campo,tipo,osId:os.id,meta:novoMeta,valor,metaAnterior:meta});
+          }else if(meta){
+            lista.push({ex,campo,tipo,osId:os.id,meta,valor:null});
+          }
+        });
+    });
+  });
+  return lista;
+}
+async function sincronizarAnexos(){
+  const desejados=anexosDesejados();
+  const idsDesejados=new Set(desejados.map(d=>d.meta.id));
+  /* remove anexos que saíram do state (foto trocada/limpa/reabertura) */
+  for(const[chave,{tabela,row}]of[...syncSnapshot.entries()]){
+    if(tabela!=="anexos"||idsDesejados.has(row.id))continue;
+    await rest("anexos","DELETE","?id=eq."+encodeURIComponent(row.id)
+      +"&empresa_id=eq."+encodeURIComponent(syncEmpresaId),undefined,"return=representation");
+    await sbFetch("/storage/v1/object/os-anexos",{method:"DELETE",
+      body:{prefixes:[row.storage_path]}}).catch(()=>{});
+    syncSnapshot.delete(chave);
+  }
+  for(const d of desejados){
+    const chave="anexos:"+d.meta.id;
+    if(syncSnapshot.has(chave)&&!d.valor)continue;
+    if(d.valor){
+      /* decodifica na mão: fetch(data:) é barrado pelo CSP connect-src */
+      const base64=d.valor.slice(d.valor.indexOf(",")+1);
+      const binario=atob(base64),bytes=new Uint8Array(binario.length);
+      for(let i=0;i<binario.length;i++)bytes[i]=binario.charCodeAt(i);
+      const blob=new Blob([bytes],{type:d.meta.mime});
+      const up=await sbFetch("/storage/v1/object/os-anexos/"+d.meta.path,
+        {method:"POST",bodyRaw:blob,contentType:d.meta.mime,
+         headers:{"x-upsert":"true"}});
+      if(!up.ok)throw new Error("Foto/assinatura ainda não subiu pro banco. Ela está neste aparelho — toque no aviso de erro pra tentar de novo.");
+      d.meta.tamanho=blob.size;
+    }
+    if(!syncSnapshot.has(chave)){
+      const row={id:d.meta.id,empresa_id:syncEmpresaId,os_id:d.osId,execucao_id:d.ex.id,
+        orcamento_id:null,tipo:d.tipo,storage_bucket:"os-anexos",
+        storage_path:d.meta.path,mime_type:d.meta.mime,tamanho_bytes:d.meta.tamanho};
+      await rest("anexos","POST","",row,"return=representation");
+      syncSnapshot.set(chave,{tabela:"anexos",row});
+    }
+    delete d.meta.pendente;
+    d.ex[d.campo+"Anexo"]=d.meta;
+  }
+}
+async function assinarAnexos(st){
+  const metas=[];
+  st.ordens.forEach(os=>[...os.execucoesAnteriores.map(a=>a.execucao),os.execucao]
+    .forEach(ex=>["fotoAntes","fotoDepois","assinatura"].forEach(campo=>{
+      if(ex[campo+"Anexo"]?.path)metas.push({ex,campo,path:ex[campo+"Anexo"].path})})));
+  if(!metas.length)return;
+  try{
+    const r=await sbFetch("/storage/v1/object/sign/os-anexos",{method:"POST",
+      body:{expiresIn:3600,paths:metas.map(m=>m.path)}});
+    if(!r.ok||!Array.isArray(r.dados))throw new Error("sign");
+    const porPath=new Map(r.dados.map(x=>[x.path,x.signedURL]));
+    metas.forEach(m=>{const assinada=porPath.get(m.path);
+      if(assinada)m.ex[m.campo]=SB.SUPABASE_URL+"/storage/v1"+assinada});
+  }catch(_){
+    avisoDados="Não consegui carregar as fotos do banco agora. Elas continuam guardadas lá — atualize a página.";
+  }
+}
+async function carregarDadosEmpresa(empresaNome){
+  syncEmpresaId=usuario.empresaId;stateEmpresaId=syncEmpresaId;
+  lsChave=chaveCache(syncEmpresaId);
+  recuperouBackup=false;avisoDados=null;
+  const{st:cache,chaveLegada}=lerCache(syncEmpresaId,usuario.id);
+  const snapshotPersistido=lerSnapshotPersistido(syncEmpresaId);
+  const cacheTemDados=cache&&(cache.clientes.length||cache.orcamentos.length||cache.ordens.length);
+  let dados;
+  try{dados=await buscarTudo()}
+  catch(e){
+    state=cache||estadoVazio(empresaNome);
+    if(!cache&&empresaNome)state.config.empresa=empresaNome;
+    syncSnapshot=snapshotPersistido||new Map();
+    salvarCache();
+    setSyncEstado("erro",e instanceof TypeError
+      ?"Sem conexão: mostrando os dados deste aparelho."
+      :"Não consegui carregar os dados do banco agora. Mostrando o que está neste aparelho.");
+    toast(syncErroMsg);
+    return;
+  }
+  const bancoVazio=!dados.clientes.length&&!dados.orcamentos.length&&!dados.ordens.length;
+  if(bancoVazio&&cacheTemDados){
+    /* migração do aparelho: dados reais locais sobem pro banco vazio */
+    state=remapearIds(cache);
+    if(dados.empresa?.nome)state.config.empresa=dados.empresa.nome;
+    syncSnapshot=new Map();
+    salvarCache();salvarConfigLocal();
+    await sincronizarAgora();
+    if(chaveLegada)try{localStorage.removeItem(chaveLegada)}catch(_){ }
+    return;
+  }
+  if(cacheTemDados&&snapshotPersistido){
+    /* pendência offline: sincroniza o diff antes de recarregar do banco */
+    state=cache;syncSnapshot=snapshotPersistido;
+    const ok=await sincronizarAgora();
+    if(!ok)return; /* preserva o local; indicador já avisou */
+    try{dados=await buscarTudo()}catch(_){return}
+  }else if(cacheTemDados&&!bancoVazio){
+    try{localStorage.setItem(lsChave+"-backup-antes-banco",JSON.stringify(cache))}catch(_){ }
+    avisoDados="Havia dados só neste aparelho e o banco já tinha dados da empresa: mostrei os do banco e guardei uma cópia local de backup.";
+  }
+  const cacheParaTokens=cache;
+  state=montarEstado(dados,cache);
+  /* token cru só existe neste aparelho: reaproveita se o hash bater */
+  if(cacheParaTokens){
+    const hashesCache=new Map();
+    await Promise.all(cacheParaTokens.orcamentos.filter(o=>o.token)
+      .map(async o=>hashesCache.set(await sha256Hex(o.token),o.token)));
+    state.orcamentos.forEach(o=>{
+      if(o._tokenHash&&hashesCache.has(o._tokenHash))o.token=hashesCache.get(o._tokenHash)});
+  }
+  await assinarAnexos(state);
+  const hashes=new Map();
+  await Promise.all(state.orcamentos.filter(o=>o.token)
+    .map(async o=>hashes.set(o.id,await sha256Hex(o.token))));
+  syncSnapshot=achatarEstado(state,hashes);
+  /* anexos existentes entram no snapshot pra não re-subir nem apagar */
+  dados.anexos.forEach(a=>syncSnapshot.set("anexos:"+a.id,{tabela:"anexos",row:{
+    id:a.id,empresa_id:a.empresa_id,os_id:a.os_id,execucao_id:a.execucao_id,
+    orcamento_id:a.orcamento_id,tipo:a.tipo,storage_bucket:a.storage_bucket,
+    storage_path:a.storage_path,mime_type:a.mime_type,tamanho_bytes:Number(a.tamanho_bytes)}}));
+  if(limparSeedAntigo(state)){
+    limpouSeed=true;
+    salvarCache();persistirSnapshot();
+    agendarSync(); /* apaga o seed intocado do banco via diff */
+  }else{
+    persistirSnapshot();salvarCache();
+    setSyncEstado("");
+  }
+  salvarConfigLocal();
+  if(chaveLegada)try{localStorage.removeItem(chaveLegada)}catch(_){ }
+}
+function ativarCacheOffline(empresaId,empresaNome){
+  syncEmpresaId=empresaId;stateEmpresaId=empresaId;
+  lsChave=chaveCache(empresaId);
+  const{st:cache}=lerCache(empresaId,usuario?.id);
+  state=cache||estadoVazio(empresaNome);
+  syncSnapshot=lerSnapshotPersistido(empresaId)||new Map();
+  salvarCache();
+  setSyncEstado("erro","Sem conexão: mostrando os dados deste aparelho.");
+}
 const cliente=id=>state.clientes.find(c=>c.id===id);
 const equip=id=>state.equipamentos.find(e=>e.id===id);
 const orcById=id=>state.orcamentos.find(o=>o.id===id);
@@ -225,7 +982,7 @@ const chipOrc=o=>chip(STATUS_ORC,statusOrc(o));
 const janelaMin=j=>{const m=String(j||"").match(/(\d{1,2})h(?:(\d{2}))?\s*[–-]\s*(\d{1,2})h(?:(\d{2}))?/);
   return m?[+m[1]*60+(+m[2]||0),+m[3]*60+(+m[4]||0)]:null};
 const initials=n=>n.split(/\s+/).filter(Boolean).slice(0,2).map(p=>p[0]).join("").toUpperCase();
-function registrar(obj,texto){obj.historico.push({data:hojeISO(),texto})}
+function registrar(obj,texto){obj.historico.push({id:novoId(),data:hojeISO(),texto})}
 
 /* ---------------- tema ---------------- */
 function temaAtual(){
@@ -340,10 +1097,12 @@ function shell(conteudo,rotaAtual){
       <form class="search" id="busca-form" role="search">${icons.busca}
         <input id="busca" type="search" placeholder="Buscar cliente, OS ou orçamento…" aria-label="Buscar" enterkeyhint="search"></form>
       <div class="spacer"></div>
+      <button type="button" id="sync-status" class="sync-status ${syncEstado}" ${syncEstado?"":"hidden"}
+        title="${esc(syncErroMsg)}" aria-live="polite">${syncEstado==="salvando"?"Salvando…":syncEstado==="salvo"?"Salvo":syncEstado==="erro"?"Erro ao salvar — tocar pra tentar de novo":""}</button>
       <button class="icon-btn" id="btn-tema" aria-label="Alternar tema claro/escuro" aria-pressed="${temaAtual()==="dark"}">${temaAtual()==="dark"?icons.sol:icons.lua}</button>
       <a class="btn" href="#/novo-orcamento">+ <span class="btn-label">Novo orçamento</span></a>
     </header>
-    <main class="screen">${persistErro?`<div class="notice warn" role="alert">${esc(persistErro)}</div>`:""}${recuperouBackup?`<div class="notice warn" role="alert">Dados salvos estavam corrompidos: guardei uma cópia de backup neste navegador e restaurei a demonstração.</div>`:""}${conteudo}</main>
+    <main class="screen">${persistErro?`<div class="notice warn" role="alert">${esc(persistErro)}</div>`:""}${recuperouBackup?`<div class="notice warn" role="alert">Dados salvos neste aparelho estavam corrompidos: guardei uma cópia de backup neste navegador.</div>`:""}${limpouSeed?`<div class="notice info" role="status">Removi os dados fictícios de demonstração que estavam na sua conta. Sua empresa começa vazia, do seu jeito.</div>`:""}${avisoDados?`<div class="notice warn" role="alert">${esc(avisoDados)}</div>`:""}${cfg.exemplo?`<div class="notice info" role="status"><b>Dados de exemplo fictícios</b> (marcados “(exemplo)”) só pra conhecer o sistema — não são clientes de verdade.</div>`:""}${conteudo}</main>
   </div>
   <nav class="bottomnav" aria-label="Principal">
     ${[["hoje","Hoje","hoje"],["orcamentos","Orçamentos","orc"],["ordens","Ordens","os"],["agenda","Agenda","agenda"]]
@@ -352,6 +1111,7 @@ function shell(conteudo,rotaAtual){
   </nav></div>`;
 }
 function ligarShell(){
+  $("#sync-status")?.addEventListener("click",()=>{if(syncEstado==="erro")sincronizarAgora()});
   $("#btn-tema")?.addEventListener("click",alternarTema);
   $("#btn-sair")?.addEventListener("click",sair);
   $("#btn-mais")?.addEventListener("click",()=>{
@@ -423,9 +1183,17 @@ function screenHoje(){
   const porStatus=Object.keys(STATUS_OS).map(st=>({st,n:state.ordens.filter(o=>o.status===st).length})).filter(x=>x.n>0);
   const maxSt=Math.max(1,...porStatus.map(x=>x.n));
   return shell(`
-  <div class="page-head"><div><h1>${saudacao()}, ${esc(cfg.dono.split(" ")[0])}</h1>
+  <div class="page-head"><div><h1>${saudacao()}${cfg.dono?", "+esc(cfg.dono.split(" ")[0]):""}</h1>
     <p class="sub">${esc(dataLonga().replace(/^./,c=>c.toUpperCase()))} · o que trava dinheiro primeiro.</p></div>
     <div class="spacer"></div><a class="btn ghost" href="#/agenda">Ver agenda</a></div>
+  ${empresaVazia()?`<section class="card stack" style="text-align:center;align-items:center">
+    <h2>Sua empresa está vazia — e é assim que começa</h2>
+    <p class="muted">Nenhum dado fictício aqui. Crie o primeiro orçamento (o cliente entra junto)
+    ou cadastre um cliente pra começar.</p>
+    <div class="row" style="justify-content:center">
+      <a class="btn" href="#/novo-orcamento">+ Criar primeiro orçamento</a>
+      <a class="btn ghost" href="#/clientes">Cadastrar primeiro cliente</a>
+    </div></section>`:""}
   <section class="metrics" aria-label="Resumo">
     <a class="metric" href="#/agenda"><div class="label">Visitas hoje</div><div class="value">${visitasHoje.length}</div>
       <div class="note">${visitasHoje.filter(o=>o.status==="em_execucao").length} em execução agora</div></a>
@@ -633,7 +1401,7 @@ function ligarNovoOrcamento(){
     const clienteIdSel=$("#f-cliente").value;
     const nome=$("#f-nome").value.trim(),fone=soDigitos($("#f-fone").value);
     let ok=true;
-    ok=erro("#e-nome",!clienteIdSel&&!nome?"Informe o nome do cliente.":"","#f-nome")&&ok;
+    ok=erro("#e-nome",!clienteIdSel&&nome.length<2?"Informe o nome do cliente (pelo menos 2 letras).":"","#f-nome")&&ok;
     ok=erro("#e-fone",fone.length<10||fone.length>11?"WhatsApp inválido: use DDD + número (10 ou 11 dígitos)."
       :(!clienteIdSel&&state.clientes.some(c=>soDigitos(c.fone)===fone)
         ?"Já existe cliente com esse WhatsApp — selecione ele acima pra não duplicar.":""),"#f-fone")&&ok;
@@ -655,20 +1423,22 @@ function ligarNovoOrcamento(){
           confirmarLabel:"Atualizar cadastro"});
         if(!conf)return;}}
     let cli=clienteIdSel?cliente(clienteIdSel):null;
-    if(!cli){cli={id:uid("cli"),nome,fone,endereco:$("#f-endereco").value.trim()};state.clientes.push(cli)}
+    if(!cli){cli={id:uid(),nome,fone,endereco:$("#f-endereco").value.trim(),email:"",observacoes:""};state.clientes.push(cli)}
     else{cli.fone=fone;if($("#f-endereco").value.trim())cli.endereco=$("#f-endereco").value.trim()}
     let eq=null;const eqDesc=$("#f-equip").value.trim();
     if(eqDesc){eq=state.equipamentos.find(x=>x.clienteId===cli.id&&norm(x.descricao)===norm(eqDesc));
-      if(!eq){eq={id:uid("eq"),clienteId:cli.id,descricao:eqDesc,local:""};state.equipamentos.push(eq)}}
-    const orc={id:uid("orc"),numero:state.seqOrc++,clienteId:cli.id,equipamentoId:eq?.id||null,
+      if(!eq){eq={id:uid(),clienteId:cli.id,descricao:eqDesc,local:"",marca:"",modelo:"",numeroSerie:"",btus:null,proximaLimpezaEm:null};state.equipamentos.push(eq)}}
+    const orc={id:uid(),numero:state.seqOrc++,clienteId:cli.id,equipamentoId:eq?.id||null,
       servico:$("#f-servico").value,descricao:$("#f-descricao").value.trim(),
-      itens:itens.map(({desc,qtd,valorCent})=>({desc,qtd,valorCent})),
-      descontoCent,status:"rascunho",token:token(),versao:1,
+      itens:itens.map(({desc,qtd,valorCent})=>({id:uid(),desc,qtd,valorCent})),
+      descontoCent,status:"rascunho",token:token(),_tokenHash:null,tokenRevogadoEm:null,versao:1,
       validadeDias:Math.min(90,Math.max(1,parseInt($("#f-validade").value,10)||7)),
       garantiaDias:Math.max(0,parseInt($("#f-garantia").value,10)||0),
-      criadoEm:hojeISO(),enviadoEm:null,historico:[{data:hojeISO(),texto:"Orçamento criado (rascunho)"}]};
-    orc.versoes=[{versao:1,itens:JSON.parse(JSON.stringify(orc.itens)),descontoCent:orc.descontoCent,
-      totalCent:totalOrc(orc),criadoEm:hojeISO()}];
+      criadoEm:hojeISO(),enviadoEm:null,visualizadoEm:null,decididoEm:null,
+      alteracaoTexto:null,recusaMotivo:null,decisoes:[],
+      historico:[{id:uid(),data:hojeISO(),texto:"Orçamento criado (rascunho)"}]};
+    orc.versoes=[{id:uid(),versao:1,itens:JSON.parse(JSON.stringify(orc.itens)),descontoCent:orc.descontoCent,
+      totalCent:totalOrc(orc),criadoEm:hojeISO(),fechadaEm:null}];
     state.orcamentos.push(orc);save();
     localStorage.removeItem(draftKey());
     location.hash="#/orcamento/"+orc.id;
@@ -848,9 +1618,10 @@ function screenOrcamento(id){
     </section>
     <section class="card stack"><h2>Enviar pro cliente aprovar</h2>
       <p class="muted small">O cliente abre só esta proposta, sem conta e sem ver o resto da empresa. Aprovar cria a ordem de serviço; recusar não cancela nada.</p>
-      <div class="notice info"><b>Simulação neste aparelho:</b> ainda não há login nem banco de dados, então este link só abre neste navegador/aparelho. Em outro celular ele aparece como inválido. O link externo real entra com o backend — não prometa o contrário pro cliente.</div>
-      <div class="link-box"><input id="link-publico" readonly value="${esc(linkPublico(o))}" aria-label="Link de aprovação">
-        <button class="btn ghost" id="copiar-link">Copiar link</button></div>
+      <div class="notice info"><b>Link ainda local:</b> os dados já estão no banco, mas este link de aprovação por enquanto só abre neste aparelho/navegador. Em outro celular ele aparece como inválido — o link externo real entra com a função de servidor (Edge Function), ainda não ligada. Não prometa o contrário pro cliente; o PDF no WhatsApp funciona em qualquer aparelho.</div>
+      ${o.token?`<div class="link-box"><input id="link-publico" readonly value="${esc(linkPublico(o))}" aria-label="Link de aprovação">
+        <button class="btn ghost" id="copiar-link">Copiar link</button></div>`
+      :`<div class="notice warn">Este link foi gerado em outro aparelho e, por segurança, o banco guarda só a impressão digital dele. Toque em “Revogar link” pra gerar um novo neste aparelho.</div>`}
       <div class="row">
         <button class="btn" id="pdf-whatsapp">Compartilhar PDF no WhatsApp</button>
         <button class="btn ghost" id="pdf-baixar">Baixar PDF</button>
@@ -858,7 +1629,7 @@ function screenOrcamento(id){
       </div>
       <div class="row">
         <a class="btn soft" id="enviar-wa" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgWa))}">Enviar link de aprovação no WhatsApp</a>
-        <a class="btn ghost" href="#/o/${o.token}?preview=1" target="_blank" rel="noopener">Prévia do cliente (só leitura)</a>
+        ${o.token?`<a class="btn ghost" href="#/o/${o.token}?preview=1" target="_blank" rel="noopener">Prévia do cliente (só leitura)</a>`:""}
       </div>
       <p class="faint small">PDF A4 com itens, total, validade, garantia e assinaturas. No celular, compartilhar abre o menu do aparelho pra mandar o arquivo no WhatsApp; no computador, baixa o PDF e abre a conversa pra anexar.</p>
       <div class="row">
@@ -907,7 +1678,11 @@ function ligarOrcamento(id){
       texto:"Confirme só se você realmente mandou a proposta pro cliente. A validade passa a contar de hoje e o cliente poderá aprovar.",
       confirmarLabel:"Sim, enviei"});
     if(!ok)return;
-    o.status="enviado";o.enviadoEm=hojeISO();o.alteracaoTexto=null;o.recusaMotivo=null;
+    o.status="enviado";o.enviadoEm=hojeISO();o.visualizadoEm=null;o.decididoEm=null;
+    o.alteracaoTexto=null;o.recusaMotivo=null;o.tokenRevogadoEm=null;
+    if(!o.token)o.token=token();
+    const vAtual=o.versoes.find(v=>v.versao===o.versao);
+    if(vAtual&&!vAtual.fechadaEm)vAtual.fechadaEm=hojeISO();
     registrar(o,"Marcado como enviado ao cliente");save();render();
     toast("Proposta marcada como enviada. Cliente já pode aprovar.");
   });
@@ -916,7 +1691,8 @@ function ligarOrcamento(id){
       texto:"O link atual para de funcionar e um novo é gerado. Quem tinha o antigo não abre mais a proposta.",
       confirmarLabel:"Revogar e gerar novo",perigo:true});
     if(!ok)return;
-    o.token=token();registrar(o,"Link revogado e novo link gerado");save();render();
+    o.token=token();o._tokenHash=null;o.tokenRevogadoEm=null;
+    registrar(o,"Link revogado e novo link gerado");save();render();
     toast("Link novo gerado. O antigo não funciona mais.");
   });
   $("#editar-orc")?.addEventListener("click",()=>{
@@ -937,7 +1713,7 @@ function ligarOrcamento(id){
       $("#edit-itens",box).appendChild(div.firstElementChild);ligarDel()};
     $("#edit-cancelar",box).onclick=fecharModal;
     $("#edit-salvar",box).onclick=()=>{
-      const itens=$$("[data-item]",box).map(row=>({
+      const itens=$$("[data-item]",box).map(row=>({id:uid(),
         desc:$('[data-it="desc"]',row).value.trim(),
         qtd:Math.max(1,parseInt($('[data-it="qtd"]',row).value,10)||1),
         valorCent:parseMoney($('[data-it="valor"]',row).value)}))
@@ -945,9 +1721,11 @@ function ligarOrcamento(id){
       if(!itens.length||itens.some(i=>!i.desc||i.valorCent===null)){
         const e=$("#edit-erro",box);e.textContent="Confira descrição e valor de cada item.";e.hidden=false;return}
       o.versoes=o.versoes||[];
-      o.itens=itens;o.versao++;o.status="rascunho";o.enviadoEm=null;o.alteracaoTexto=null;o.token=token();
-      o.versoes.push({versao:o.versao,itens:JSON.parse(JSON.stringify(itens)),descontoCent:o.descontoCent,
-        totalCent:totalOrc(o),criadoEm:hojeISO()});
+      o.itens=itens;o.versao++;o.status="rascunho";o.enviadoEm=null;o.visualizadoEm=null;
+      o.decididoEm=null;o.alteracaoTexto=null;o.recusaMotivo=null;
+      o.token=token();o._tokenHash=null;o.tokenRevogadoEm=null;
+      o.versoes.push({id:uid(),versao:o.versao,itens:JSON.parse(JSON.stringify(itens)),descontoCent:o.descontoCent,
+        totalCent:totalOrc(o),criadoEm:hojeISO(),fechadaEm:null});
       registrar(o,`Itens editados — versão ${o.versao} (aguardando reenvio, link novo)`);
       save();fecharModal();render();toast(`Versão ${o.versao} salva. Reenvie o link pro cliente.`);
     };
@@ -961,7 +1739,7 @@ function screenPublica(tokenUrl,preview=false){
   if(!o)return `<div class="public-wrap"><div class="public-col">
     <section class="card stack" style="text-align:center;align-items:center">
       <h1>Link inválido ou expirado</h1>
-      <p class="muted">Peça um link novo pra empresa pelo WhatsApp. Nesta fase de demonstração, o link só funciona no aparelho onde a proposta foi criada.</p></section></div></div>`;
+      <p class="muted">Peça um link novo pra empresa pelo WhatsApp. Por enquanto, este link só funciona no aparelho onde a proposta foi criada.</p></section></div></div>`;
   const c=cliente(o.clienteId),e=equip(o.equipamentoId);
   const expira=expiraEm(o);
   const expirado=orcExpirado(o);
@@ -1006,21 +1784,24 @@ function ligarPublica(tokenUrl,preview=false){
   const o=state.orcamentos.find(x=>x.token===tokenUrl);if(!o)return;
   $("#pub-pdf")?.addEventListener("click",()=>baixarPdfOrcamento(o));
   if(preview)return;
-  if(o.status==="enviado"&&!orcExpirado(o)){o.status="visualizado";registrar(o,"Cliente visualizou a proposta");save()}
+  if(o.status==="enviado"&&!orcExpirado(o)){o.status="visualizado";o.visualizadoEm=hojeISO();
+    registrar(o,"Cliente visualizou a proposta");save()}
   const aindaPode=()=>{if(!aguardandoOrc(o)){toast(orcExpirado(o)?"Esta proposta expirou.":"Esta proposta não está aguardando resposta.");render();return false}return true};
   $("#pub-aprovar")?.addEventListener("click",async()=>{
     const ok=await confirmar({titulo:`Aprovar ${brl(totalOrc(o))}?`,
       texto:"A empresa recebe sua aprovação e te chama no WhatsApp pra agendar. Nada é cobrado agora.",
       confirmarLabel:"Sim, aprovar"});
     if(!ok||!aindaPode())return;
-    o.status="aprovado";registrar(o,"Aprovado pelo cliente no link");
+    o.status="aprovado";o.decididoEm=hojeISO();
+    o.decisoes=o.decisoes||[];o.decisoes.push({id:uid(),decisao:"aprovado",mensagem:null,versao:o.versao,data:hojeISO()});
+    registrar(o,"Aprovado pelo cliente no link");
     if(!state.ordens.some(x=>x.orcamentoId===o.id)){
-      state.ordens.push({id:uid("os"),numero:state.seqOs++,orcamentoId:o.id,clienteId:o.clienteId,
-        equipamentoId:o.equipamentoId,servico:o.servico,valorCent:totalOrc(o),status:"aberta",
-        itensSnapshot:JSON.parse(JSON.stringify(o.itens)),descontoSnapshotCent:o.descontoCent,retornoGarantia:false,execucoesAnteriores:[],
-        agendamento:null,pagamentos:[],vencimento:null,garantiaDias:o.garantiaDias,
-        execucao:{checklist:{},fotoAntes:null,fotoDepois:null,assinatura:null,clienteAusente:false,ausenteMotivo:"",observacoes:""},
-        concluidaEm:null,historico:[{data:hojeISO(),texto:"OS aberta a partir do orçamento aprovado pelo cliente"}]});
+      state.ordens.push({id:uid(),numero:state.seqOs++,orcamentoId:o.id,clienteId:o.clienteId,
+        equipamentoId:o.equipamentoId,servico:o.servico,descricao:o.descricao,valorCent:totalOrc(o),status:"aberta",
+        itensSnapshot:JSON.parse(JSON.stringify(o.itens)),descontoSnapshotCent:o.descontoCent,retornoGarantia:false,retornoDeOsId:null,execucoesAnteriores:[],
+        agendamento:null,pagamentos:[],vencimento:null,garantiaDias:o.garantiaDias,pecaNota:null,
+        execucao:execVazia(1),concluidaEm:null,canceladaEm:null,cancelamentoMotivo:null,
+        historico:[{id:uid(),data:hojeISO(),texto:"OS aberta a partir do orçamento aprovado pelo cliente"}]});
     }
     save();render();toast("Orçamento aprovado. Obrigado!");
   });
@@ -1030,7 +1811,8 @@ function ligarPublica(tokenUrl,preview=false){
       confirmarLabel:"Recusar",perigo:true,
       campo:{label:"Motivo (opcional)",tipo:"textarea",placeholder:"Ex.: achei caro, vou esperar o verão…"}});
     if(motivo===null||!aindaPode())return;
-    o.status="recusado";o.recusaMotivo=motivo||null;
+    o.status="recusado";o.recusaMotivo=motivo||null;o.decididoEm=hojeISO();
+    o.decisoes=o.decisoes||[];o.decisoes.push({id:uid(),decisao:"recusado",mensagem:motivo||null,versao:o.versao,data:hojeISO()});
     registrar(o,"Recusado pelo cliente"+(motivo?`: ${motivo}`:""));
     save();render();toast("Resposta registrada.");
   });
@@ -1041,7 +1823,8 @@ function ligarPublica(tokenUrl,preview=false){
         placeholder:"Ex.: pode tirar o deslocamento? Consigo pagar metade agora…",
         erro:"Escreva o que quer alterar pra empresa entender."}});
     if(!texto||!aindaPode())return;
-    o.status="alteracao";o.alteracaoTexto=texto;
+    o.status="alteracao";o.alteracaoTexto=texto;o.decididoEm=hojeISO();
+    o.decisoes=o.decisoes||[];o.decisoes.push({id:uid(),decisao:"alteracao",mensagem:texto,versao:o.versao,data:hojeISO()});
     registrar(o,`Cliente pediu alteração: ${texto}`);
     save();render();toast("Pedido enviado pra empresa.");
   });
@@ -1076,7 +1859,9 @@ function screenOrdens(){
   </div>
   <section class="card"><div class="list">
     <div class="list-head cols-os"><span>Nº</span><span>Cliente / serviço</span><span class="hide-mid">Quando</span><span>Status</span><span class="cell-right">Valor</span></div>
-    ${lista.length?lista.map(linhaOs).join(""):`<div class="empty">Nenhuma ordem neste filtro.</div>`}
+    ${lista.length?lista.map(linhaOs).join(""):`<div class="empty">Nenhuma ordem neste filtro.
+      Ordem nasce de orçamento aprovado pelo cliente.
+      <a class="btn" href="#/novo-orcamento">+ Novo orçamento</a></div>`}
   </div></section>`,"ordens");
 }
 function cabecalhoOs(os){
@@ -1175,7 +1960,7 @@ async function registrarPagamento(os){
   if(forma===null)return;
   const antes=snapshot();
   const cent=parseMoney(valor);
-  os.pagamentos.push({id:uid("pag"),valorCent:cent,forma,data:hojeISO()});
+  os.pagamentos.push({id:uid(),valorCent:cent,forma,data:hojeISO(),estornado:false,estornadoEm:null,estornoMotivo:null});
   registrar(os,`Pagamento de ${brl(cent)} recebido (${forma})`);
   save();render();
   toastDesfazer(`Pagamento de ${brl(cent)} registrado. Saldo: ${brl(saldoOs(os))}.`,antes);
@@ -1198,7 +1983,7 @@ function ligarOs(id){
       if(!ok)return;
     }
     const antes=snapshot();
-    os.agendamento={data,janela,tecnico};
+    os.agendamento={data,janela,tecnico,visitaId:os.agendamento?.visitaId||uid()};
     if(os.status==="aberta"||os.status==="aguardando_peca")os.status="agendada";
     registrar(os,`Visita agendada: ${fmtData(data)}, ${janela} (${tecnico})`);
     save();render();
@@ -1212,7 +1997,7 @@ function ligarOs(id){
       confirmarLabel:"Estornar",perigo:true});
     if(!ok)return;
     const antes=snapshot();
-    p.estornado=true;p.estornadoEm=hojeISO();
+    p.estornado=true;p.estornadoEm=hojeISO();p.estornoMotivo="Estornado pelo usuário";
     registrar(os,`Pagamento de ${brl(p.valorCent)} estornado (lançamento preservado)`);
     save();render();toastDesfazer("Pagamento estornado.",antes);
   });
@@ -1226,7 +2011,8 @@ function ligarOs(id){
         erro:"Informe o motivo do cancelamento."}});
     if(!motivo)return;
     const antes=snapshot();
-    os.status="cancelada";registrar(os,`OS cancelada: ${motivo}`);
+    os.status="cancelada";os.canceladaEm=hojeISO();os.cancelamentoMotivo=motivo;
+    registrar(os,`OS cancelada: ${motivo}`);
     save();render();toastDesfazer(`OS-${os.numero} cancelada.`,antes);
   });
   $("#reabrir")?.addEventListener("click",async()=>{
@@ -1238,8 +2024,9 @@ function ligarOs(id){
     os.execucoesAnteriores=os.execucoesAnteriores||[];
     if(os.execucao&&(os.execucao.assinatura||os.execucao.fotoAntes||Object.keys(os.execucao.checklist||{}).length))
       os.execucoesAnteriores.push({arquivadaEm:hojeISO(),concluidaEm:os.concluidaEm,execucao:os.execucao});
-    os.execucao={checklist:{},checklistNA:{},fotoAntes:null,fotoDepois:null,assinatura:null,aceiteDigitado:null,clienteAusente:false,ausenteMotivo:"",observacoes:""};
+    os.execucao=execVazia(os.execucoesAnteriores.length+1);
     os.status="aberta";os.agendamento=null;os.concluidaEm=null;os.vencimento=null;
+    os.canceladaEm=null;os.cancelamentoMotivo=null;
     registrar(os,"OS reaberta (execução anterior arquivada)");save();render();
     toastDesfazer(`OS-${os.numero} reaberta.`,antes);
   });
@@ -1276,7 +2063,7 @@ function screenCampo(id){
     </section>`,"ordens");
   }
   const ex=os.execucao;ex.checklistNA=ex.checklistNA||{};
-  const itens=CHECKLISTS[os.servico]||CHECKLISTS["Manutenção preventiva"];
+  const itens=ex.checklistRotulos||CHECKLISTS[os.servico]||CHECKLISTS["Manutenção preventiva"];
   const travado=os.status!=="em_execucao";
   return shell(`
   ${cabecalhoOs(os)}
@@ -1348,20 +2135,25 @@ function ligarCampo(id){
   const os=osById(id);if(!os||!["agendada","em_execucao"].includes(os.status))return;
   const ex=os.execucao;
   $("#iniciar")?.addEventListener("click",()=>{
-    os.status="em_execucao";registrar(os,"Execução iniciada em campo");save();render();
+    os.status="em_execucao";ex.iniciadaEm=ex.iniciadaEm||hojeISO();
+    registrar(os,"Execução iniciada em campo");save();render();
     toast("Execução iniciada.");
   });
   $$("[data-check]").forEach(cb=>cb.addEventListener("change",()=>{
-    ex.checklist[cb.dataset.check]=cb.checked;save();
+    ex.checklist[cb.dataset.check]=cb.checked;
+    ex.checklistMarcadoEm=ex.checklistMarcadoEm||{};
+    ex.checklistMarcadoEm[cb.dataset.check]=cb.checked?hojeISO():null;save();
   }));
   $$("[data-check-na]").forEach(cb=>cb.addEventListener("change",()=>{
     ex.checklistNA=ex.checklistNA||{};ex.checklistNA[cb.dataset.checkNa]=cb.checked;
+    ex.checklistMarcadoEm=ex.checklistMarcadoEm||{};
+    ex.checklistMarcadoEm[cb.dataset.checkNa]=cb.checked?hojeISO():null;
     if(cb.checked)ex.checklist[cb.dataset.checkNa]=false;save();render();
   }));
   $("#registrar-aceite")?.addEventListener("click",()=>{
     const nome=$("#aceite-nome").value.trim();
     if(nome.length<3){toast("Digite o nome de quem aceitou.");return}
-    ex.aceiteDigitado=nome;save();render();toast("Aceite digitado registrado nesta OS.");
+    ex.aceiteDigitado=nome;ex.aceiteEm=hojeISO();save();render();toast("Aceite digitado registrado nesta OS.");
   });
   $$("[data-foto]").forEach(input=>input.addEventListener("change",()=>{
     const file=input.files?.[0];if(!file)return;
@@ -1426,7 +2218,7 @@ function ligarCampo(id){
     location.hash="#/os/"+os.id;toast("OS pausada aguardando peça.");
   });
   $("#concluir")?.addEventListener("click",async()=>{
-    const itens=CHECKLISTS[os.servico]||[];
+    const itens=ex.checklistRotulos||CHECKLISTS[os.servico]||[];
     const faltando=itens.filter((_,i)=>!ex.checklist[i]&&!(ex.checklistNA||{})[i]);
     const erroEl=$("#campo-erro");
     const falhar=msg=>{erroEl.textContent=msg;erroEl.hidden=false;
@@ -1444,6 +2236,7 @@ function ligarCampo(id){
     if(!ok)return;
     const antes=snapshot();
     os.status="concluida";os.concluidaEm=hojeISO();
+    ex.concluidaEm=hojeISO();ex.aceiteEm=ex.aceiteEm||hojeISO();
     os.vencimento=saldoOs(os)>0?addDias(hojeISO(),diasVenc):null;
     registrar(os,ex.assinatura?"Serviço concluído e assinado pelo cliente":ex.aceiteDigitado?`Serviço concluído com aceite digitado de ${ex.aceiteDigitado}`
       :`Serviço concluído com cliente ausente (${ex.ausenteMotivo})`);
@@ -1516,6 +2309,9 @@ function screenAgenda(){
       <div class="att-main"><div class="cell-main">${esc(cliente(os.clienteId)?.nome||"")}</div>
       <div class="cell-sub">${esc(os.servico)} · OS-${os.numero} · ${esc(os.agendamento.tecnico)}</div></div>
       ${chip(STATUS_OS,os.status)}<a class="btn sm" href="#/os/${os.id}">Reagendar</a></div>`).join("")}</section>`:""}
+  ${!state.ordens.length?`<section class="card"><div class="empty">Agenda vazia por enquanto.
+    Visita aparece aqui quando um orçamento aprovado vira ordem e você agenda.
+    <a class="btn" href="#/novo-orcamento">+ Novo orçamento</a></div></section>`:""}
   ${semData.length?`<section class="card attention"><div class="card-head"><h2>Aprovadas, falta agendar (${semData.length})</h2></div>
     ${semData.map(os=>`<div class="att-item"><div class="att-main">
       <div class="cell-main">OS-${os.numero} · ${esc(cliente(os.clienteId)?.nome||"")}</div>
@@ -1545,6 +2341,11 @@ function screenClientes(){
     <p class="sub">Cadastro próprio: histórico não depende de digitar o nome igual.</p></div>
     <div class="spacer"></div><button class="btn" id="novo-cliente">+ Novo cliente</button></div>
   <section class="card"><div class="list">
+    ${!state.clientes.length?`<div class="empty">Nenhum cliente ainda.
+      Cadastre o primeiro ou crie um orçamento — o cliente entra junto.
+      <div class="row" style="justify-content:center">
+      <button class="btn" id="novo-cliente-vazio">+ Novo cliente</button>
+      <a class="btn ghost" href="#/novo-orcamento">+ Novo orçamento</a></div></div>`:""}
     ${[...state.clientes].sort((a,b)=>a.nome.localeCompare(b.nome)).map(c=>{
       const ordens=state.ordens.filter(o=>o.clienteId===c.id&&o.status!=="cancelada");
       const saldo=state.ordens.filter(o=>o.clienteId===c.id&&ehDivida(o)).reduce((s,o)=>s+saldoOs(o),0);
@@ -1559,7 +2360,7 @@ function screenClientes(){
   </div></section>`,"clientes");
 }
 function ligarClientes(){
-  $("#novo-cliente")?.addEventListener("click",()=>{
+  const abrirNovoCliente=()=>{
     const box=abrirModal(`<h2>Novo cliente</h2>
       <div class="field"><label for="nc-nome">Nome *</label><input id="nc-nome" autocomplete="name"></div>
       <div class="field"><label for="nc-fone">WhatsApp *</label><input id="nc-fone" inputmode="tel" placeholder="(47) 99999-9999"></div>
@@ -1572,15 +2373,17 @@ function ligarClientes(){
     $("#nc-salvar",box).onclick=()=>{
       const nome=$("#nc-nome",box).value.trim(),fone=soDigitos($("#nc-fone",box).value);
       const erro=$("#nc-erro",box);
-      if(!nome){erro.textContent="Informe o nome.";erro.hidden=false;return}
+      if(nome.length<2){erro.textContent="Informe o nome (pelo menos 2 letras).";erro.hidden=false;return}
       if(fone.length<10||fone.length>11){erro.textContent="WhatsApp inválido: DDD + número.";erro.hidden=false;return}
       if(state.clientes.some(c=>soDigitos(c.fone)===fone)){
         erro.textContent="Já existe cliente com esse WhatsApp.";erro.hidden=false;return}
-      const c={id:uid("cli"),nome,fone,endereco:$("#nc-end",box).value.trim()};
+      const c={id:uid(),nome,fone,endereco:$("#nc-end",box).value.trim(),email:"",observacoes:""};
       state.clientes.push(c);save();fecharModal();
       location.hash="#/cliente/"+c.id;toast("Cliente salvo.");
     };
-  });
+  };
+  $("#novo-cliente")?.addEventListener("click",abrirNovoCliente);
+  $("#novo-cliente-vazio")?.addEventListener("click",abrirNovoCliente);
 }
 function screenCliente(id){
   const c=cliente(id);
@@ -1730,8 +2533,11 @@ function screenConfig(){
     <div class="grid-2">
       <div class="field"><label for="cfg-empresa">Nome da empresa</label>
         <input id="cfg-empresa" value="${esc(cfg.empresa)}"></div>
+      <div class="field"><label for="cfg-cidade">Cidade</label>
+        <input id="cfg-cidade" value="${esc(cfg.cidade)}" placeholder="Ex.: Camboriú/SC"></div>
       <div class="field"><label for="cfg-dono">Dono / responsável</label>
-        <input id="cfg-dono" value="${esc(cfg.dono)}"></div>
+        <input id="cfg-dono" value="${esc(cfg.dono)}">
+        <span class="hint">Nome do dono e técnicos ficam neste aparelho por enquanto.</span></div>
       <div class="field"><label for="cfg-whats">WhatsApp da empresa</label>
         <input id="cfg-whats" inputmode="tel" value="${esc(fmtFone(cfg.whatsEmpresa))}"></div>
       <div class="field"><label for="cfg-pix">Chave Pix (vai na cobrança)</label>
@@ -1755,13 +2561,19 @@ function screenConfig(){
       <button class="btn ghost" id="exportar-json">Exportar tudo (JSON)</button>
     </div>
   </section>
+  ${empresaVazia()?`<section class="card stack"><h2>Conhecer o sistema</h2>
+    <p class="muted small">Sua empresa está vazia. Se quiser só conhecer as telas, carregue dados de
+    exemplo fictícios (marcados “(exemplo)”). Eles vão pro banco da sua empresa — use só numa
+    empresa de teste, porque apagar depois é manual.</p>
+    <div><button class="btn ghost" id="carregar-exemplo" type="button">Carregar dados de exemplo</button></div>
+  </section>`:""}
   <section class="card stack"><h2>Plano</h2>
     <p class="muted">Hipótese de piloto (ainda não vendido nem cobrado): <b>R$ 49,90/mês</b>, dono + até 3 técnicos, ordens sem teto, teste de 14 dias.
     Preço só vira decisão depois de validar com donos de empresa de verdade.</p>
-    <p class="faint small">Login e empresa já são reais (banco com isolamento entre empresas).
-    Os dados de orçamentos/ordens ainda ficam salvos só neste aparelho, separados por usuário,
-    até a migração completa pro banco. Não use como único registro de cliente real ainda.</p>
-    <div><button class="btn danger" id="resetar">Restaurar dados de demonstração</button></div>
+    <p class="faint small">Login, empresa e dados são reais: ficam no banco com isolamento entre
+    empresas, e este aparelho guarda só uma cópia pra funcionar sem internet.
+    O link de aprovação do cliente ainda só abre neste aparelho (função de servidor pendente);
+    o PDF no WhatsApp funciona em qualquer aparelho.</p>
   </section>`,"config");
 }
 function baixar(nome,conteudo,tipo){
@@ -1775,17 +2587,20 @@ function ligarConfig(){
     e.preventDefault();
     const cfg=state.config;
     cfg.empresa=$("#cfg-empresa").value.trim()||cfg.empresa;
-    cfg.dono=$("#cfg-dono").value.trim()||cfg.dono;
+    cfg.cidade=$("#cfg-cidade").value.trim();
+    cfg.dono=$("#cfg-dono").value.trim();
     cfg.whatsEmpresa=soDigitos($("#cfg-whats").value);
     cfg.pix=$("#cfg-pix").value.trim();
     cfg.garantiaPadrao=Math.max(0,parseInt($("#cfg-garantia").value,10)||0);
     cfg.tecnicos=$("#cfg-tecnicos").value.split(",").map(s=>s.trim()).filter(Boolean);
-    if(!cfg.tecnicos.length)cfg.tecnicos=[cfg.dono.split(" ")[0]];
-    save();render();toast("Configurações salvas neste aparelho.");
+    if(!cfg.tecnicos.length)cfg.tecnicos=["Você"];
+    if(usuario)usuario.empresaNome=cfg.empresa;
+    salvarConfigLocal();
+    save();render();toast("Configurações salvas.");
   });
   $("#exportar-json")?.addEventListener("click",()=>{
     const copia=JSON.parse(JSON.stringify(state));
-    copia.orcamentos.forEach(o=>{o.token="removido-na-exportacao"});
+    copia.orcamentos.forEach(o=>{o.token="removido-na-exportacao";o._tokenHash=null});
     baixar("climasul-os-export.json",JSON.stringify(copia,null,2),"application/json");
     toast("Exportação JSON gerada.");
   });
@@ -1800,14 +2615,22 @@ function ligarConfig(){
     baixar("climasul-os-ordens.csv","\ufeff"+linhas.map(l=>l.map(celula).join(";")).join("\n"),"text/csv");
     toast("Planilha gerada.");
   });
-  $("#resetar")?.addEventListener("click",async()=>{
-    const ok=await confirmar({titulo:"Restaurar demonstração?",
-      texto:"Volta pros dados fictícios originais e apaga o que você criou neste aparelho.",
-      confirmarLabel:"Restaurar",perigo:true});
+  $("#carregar-exemplo")?.addEventListener("click",async()=>{
+    if(!empresaVazia()){toast("Dados de exemplo só entram em empresa vazia.");return}
+    const ok=await confirmar({titulo:"Carregar dados de exemplo?",
+      texto:"Entram clientes, orçamentos e ordens fictícios, marcados “(exemplo)”, no banco da sua empresa. Use só pra conhecer o sistema numa empresa de teste — apagar depois é manual.",
+      confirmarLabel:"Carregar exemplo"});
     if(!ok)return;
-    try{localStorage.setItem(lsChave+"-backup-antes-reset",JSON.stringify(state))}catch(e){}
-    state=seed();save();localStorage.removeItem(draftKey());
-    location.hash="#/hoje";render();toast("Demonstração restaurada.");
+    const cfgReal={...state.config};
+    const ex=dadosExemplo();
+    ex.config={...ex.config,empresa:cfgReal.empresa,cidade:cfgReal.cidade||ex.config.cidade,
+      whatsEmpresa:cfgReal.whatsEmpresa,pix:cfgReal.pix,garantiaPadrao:cfgReal.garantiaPadrao,
+      dono:cfgReal.dono||ex.config.dono,
+      tecnicos:[...new Set([...(cfgReal.tecnicos||[]).filter(t=>t!=="Você"),...ex.config.tecnicos])],
+      exemplo:true};
+    state=ex;salvarConfigLocal();save();
+    location.hash="#/hoje";render();
+    toast("Dados de exemplo carregados (fictícios, marcados como exemplo).");
   });
 }
 
@@ -1829,8 +2652,12 @@ function guardarSessao(dados){
   agendarRefresh();
 }
 function limparSessao(){
-  sessao=null;usuario=null;lsChave=null;state=seed();recuperouBackup=false;
-  try{sessionStorage.removeItem(SESSAO_KEY)}catch(_){ }
+  sessao=null;usuario=null;lsChave=null;state=estadoVazio();recuperouBackup=false;
+  stateEmpresaId=null;syncEmpresaId=null;syncSnapshot=new Map();limpouSeed=false;avisoDados=null;
+  setSyncEstado("");
+  try{sessionStorage.removeItem(SESSAO_KEY);
+    sessionStorage.removeItem("climasul-empresa-sessao")}catch(_){ }
+  if(syncTimer)clearTimeout(syncTimer);
   if(refreshTimer)clearTimeout(refreshTimer);
 }
 function agendarRefresh(){
@@ -1841,10 +2668,13 @@ function agendarRefresh(){
 }
 async function sbFetch(caminho,opcoes={},tentarRefresh=true){
   const headers={apikey:SB.SUPABASE_ANON_KEY,
-    Authorization:"Bearer "+(sessao?.access_token||SB.SUPABASE_ANON_KEY)};
+    Authorization:"Bearer "+(sessao?.access_token||SB.SUPABASE_ANON_KEY),
+    ...(opcoes.headers||{})};
   if(opcoes.body!==undefined)headers["Content-Type"]="application/json";
+  if(opcoes.contentType)headers["Content-Type"]=opcoes.contentType;
   const r=await fetch(SB.SUPABASE_URL+caminho,{method:opcoes.method||"GET",headers,
-    body:opcoes.body!==undefined?JSON.stringify(opcoes.body):undefined});
+    body:opcoes.bodyRaw!==undefined?opcoes.bodyRaw
+      :opcoes.body!==undefined?JSON.stringify(opcoes.body):undefined});
   if(r.status===401&&tentarRefresh&&sessao?.refresh_token&&!caminho.startsWith("/auth/v1/token")){
     if(await renovarSessao())return sbFetch(caminho,opcoes,false);
   }
@@ -1897,7 +2727,10 @@ async function garantirEmpresa(nomeInformado){
     usuario.empresaId=rpc.dados;usuario.papel="dono";usuario.empresaNome=nome;
   }
   guardarEmpresaPendente(usuario.email,"");
-  ativarEstadoDoUsuario(usuario.id,usuario.empresaNome);
+  try{sessionStorage.setItem("climasul-empresa-sessao",JSON.stringify({
+    userId:usuario.id,empresaId:usuario.empresaId,
+    empresaNome:usuario.empresaNome,papel:usuario.papel}))}catch(_){ }
+  await carregarDadosEmpresa(usuario.empresaNome);
   return true;
 }
 async function aposLogin(nomeEmpresa){
@@ -1909,6 +2742,8 @@ async function aposLogin(nomeEmpresa){
   return ok;
 }
 async function sair(){
+  if(syncTimer){clearTimeout(syncTimer);syncTimer=null}
+  try{await sincronizarAgora()}catch(_){ }
   try{if(sessao)await sbFetch("/auth/v1/logout",{method:"POST"},false)}catch(_){ }
   limparSessao();authModo="entrar";authAviso=null;
   if(location.hash&&location.hash!=="#/hoje")location.hash="#/hoje";
@@ -2034,10 +2869,16 @@ async function iniciarAuth(){
     agendarRefresh();
   }catch(err){
     if(err instanceof TypeError&&sessao.user){
-      /* sem rede: mantém sessão local e dados do aparelho; servidor
+      /* sem rede: mantém sessão local e cache da empresa; servidor
          volta a conferir na próxima chamada com conexão. */
-      usuario={id:sessao.user.id,email:sessao.user.email,empresaNome:"Minha empresa"};
-      ativarEstadoDoUsuario(usuario.id,"");
+      let empresaSessao=null;
+      try{empresaSessao=JSON.parse(sessionStorage.getItem("climasul-empresa-sessao")||"null")}catch(_){ }
+      usuario={id:sessao.user.id,email:sessao.user.email,
+        empresaNome:empresaSessao?.empresaNome||"Minha empresa",
+        empresaId:empresaSessao?.userId===sessao.user.id?empresaSessao.empresaId:null,
+        papel:empresaSessao?.papel};
+      if(usuario.empresaId)ativarCacheOffline(usuario.empresaId,usuario.empresaNome);
+      else state=estadoVazio(usuario.empresaNome);
       toast("Sem conexão: mostrando os dados deste aparelho.");
     }else limparSessao();
   }
@@ -2051,7 +2892,7 @@ function parseRota(){
   const partes=caminho.split("/").filter(Boolean);
   return{partes,params:new URLSearchParams(query||"")};
 }
-let ultimaRota=null;
+let ultimaRota=null,recarregandoEmpresa=false;
 function render(){
   fecharModal();
   const{partes,params}=parseRota();
@@ -2064,6 +2905,14 @@ function render(){
     <div class="logo auth-logo"><div class="logo-mark">${icons.floco}</div>
     <div><b>ClimaSul OS</b><span>Carregando…</span></div></div></main></div>`}
   else if(!usuario||authModo==="empresa"){html=screenLogin();ligar=ligarLogin}
+  else if(stateEmpresaId!==usuario.empresaId){
+    /* voltou da página pública de outro cache: recarrega a própria empresa */
+    if(!recarregandoEmpresa){recarregandoEmpresa=true;
+      carregarDadosEmpresa(usuario.empresaNome)
+        .catch(()=>{}).finally(()=>{recarregandoEmpresa=false;render()})}
+    html=`<div class="auth-wrap"><main class="auth-card card">
+      <div class="logo auth-logo"><div class="logo-mark">${icons.floco}</div>
+      <div><b>ClimaSul OS</b><span>Carregando…</span></div></div></main></div>`}
   else if(!partes.length||partes[0]==="hoje"){html=screenHoje()}
   else if(partes[0]==="orcamentos"){html=screenOrcamentos();ligar=ligarOrcamentos}
   else if(partes[0]==="novo-orcamento"){

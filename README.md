@@ -1,77 +1,114 @@
-# ClimaSul OS — protótipo v4 (conserto geral da análise v2)
+# ClimaSul OS — login + banco reais (Supabase)
 
 SaaS de orçamento + ordem de serviço pra microempresa de climatização do Sul.
-Desktop primeiro, claro/escuro (escuro azul-marinho), mobile em cards.
-**Sem login, sem banco/SQL e sem host real nesta fase** — estado salvo só
-neste aparelho (localStorage), dados fictícios. O link do cliente é
-**simulação local**: só abre neste navegador/aparelho; em outro celular
-aparece inválido. Link externo real entra com o backend.
+Desktop primeiro, claro/escuro, mobile em cards. **Login real (Supabase
+Auth), empresa e dados no banco Postgres com RLS por `empresa_id`**;
+`localStorage` é só cache offline/fallback, separado por empresa.
+Sessão em `sessionStorage`. No navegador só a chave pública
+(anon/publishable) — chave secreta (`service_role`) nunca vai pro front.
 
-## O que a v4 corrigiu (análise: `~/workspace/your_files/saas-analise-v2.md`)
+## Empresa nova nasce vazia
 
-- **Simulação honesta**: aviso no detalhe do orçamento, na página do
-  cliente e aqui. Prévia do dono (`?preview=1`) é só leitura, não marca
-  visualizado e não aprova o próprio orçamento.
-- **Rascunho não aprovável**: cliente só responde proposta marcada como
-  enviada e dentro da validade — conferido também no clique (handler).
-  Copiar link/abrir WhatsApp **não** marca enviado; botão explícito
-  "Marcar como enviado" confirma. Revogar link gera token novo.
-- **Versionamento de verdade**: cada versão guarda snapshot dos itens,
-  desconto e total; editar gera versão + link novo sem apagar a anterior.
-  OS aprovada congela os itens aprovados.
-- **Expiração derivada em tudo**: lista, filtros, dashboard, atenção,
-  financeiro e página do cliente tratam expirado igual.
-- **Busca certa**: telefone só com 4+ dígitos; aceita `OS-1040` e
-  `ORC-1042` (prefixos em toda a interface, número não colide mais).
-- **Faixa 640–1023px**: sidebar de desktop fica (modo computador), mas
-  listas viram cards e nada estoura; detalhe do cliente idem em 1440px.
-  Mobile ganha botão **Mais** (Clientes/Financeiro/Configurações).
-- **Contraste**: toast e botão de perigo legíveis no escuro; identidade
-  da logo única nos dois temas; gráfico de status com cor por status;
-  atraso com peso visual vermelho; métricas clicáveis.
-- **Estados que não vazam**: peça chegou reagenda/abre sem sumir;
-  comprovante só de OS concluída; cancelar com dinheiro recebido avisa
-  da devolução; reabrir arquiva checklist/fotos/assinatura anteriores e
-  começa execução limpa; estorno preserva o lançamento (ledger).
-- **Persistência honesta**: erro ao salvar aparece na tela; dado
-  corrompido vira backup + demonstração; outra aba sincroniza; desfazer
-  é pontual (não apaga ação feita depois); export JSON sem tokens;
-  CSV neutraliza fórmula; CSP no HTML.
-- **Regras**: conflito de agenda por intervalo de horário, sem agendar
-  no passado, desconto maior que os itens bloqueia, cliente duplicado
-  por WhatsApp bloqueia, sobrescrever cadastro pede confirmação,
-  checklist com "não se aplica", campo travado antes de iniciar,
-  aceite digitado por teclado, upload focável, vencimento escolhido
-  (não inventado), agenda com semanas anterior/próxima e atrasadas,
-  rota desconhecida mostra 404, moeda com teto anti-erro de digitação.
+Conta nova começa **100% vazia**: nenhum cliente/orçamento fictício é
+criado sozinho. Hoje/Orçamentos/Ordens/Agenda/Clientes/Financeiro têm
+estado vazio com botão pra criar o primeiro. Dados de exemplo só pelo
+botão em **Configurações → Carregar dados de exemplo**, apenas em empresa
+vazia, com nomes marcados “(exemplo)” e aviso na tela — vão pro banco da
+empresa, então é pra empresa de teste (apagar depois é manual).
+Conta antiga que só tinha o seed fictício intocado (Padaria Trigo Bom,
+ORC-1042 etc.) é **limpa pra vazio** ao entrar, com aviso na tela; se o
+usuário já criou/editou algo, o dele é preservado (e sobe pro banco se o
+banco estiver vazio) e só o seed intocado sem referência é removido.
 
-## PDF do orçamento
+## Como os dados sincronizam
 
-No detalhe do orçamento: **Compartilhar PDF no WhatsApp**, **Baixar PDF**
-e **Ver PDF** (na página do cliente também dá pra baixar). PDF A4 seco e
-elegante, gerado no aparelho sem biblioteca externa: marca, cliente,
-equipamento, itens, subtotal/desconto, total em destaque, validade,
-garantia, condições e assinaturas. No celular, compartilhar usa o menu
-do aparelho (`navigator.share` com arquivo) pra mandar o PDF no WhatsApp;
-sem suporte (ex.: computador), baixa o arquivo e abre a conversa do
-cliente pra anexar. Compartilhar/baixar **não** marca como enviado.
+Ao logar, o app carrega os dados da empresa via REST (`/rest/v1/`, token
+da sessão, **toda query filtrada por `empresa_id` além do RLS**) pro
+formato das telas. Cada mutação passa por `save()`: cache local imediato
++ sincronização com debounce de ~800 ms por **diff contra o snapshot
+sincronizado**, em ordem de dependência (clientes → equipamentos →
+orçamentos → versões/itens → decisões → OS → visitas/execuções/checklist
+→ pagamentos → eventos → anexos), deletes na ordem inversa. Indicador
+discreto na barra superior: **Salvando… / Salvo / Erro ao salvar** (toque
+pra tentar de novo). Erros em PT-BR, sem detalhe técnico. Sem internet,
+as alterações ficam no cache e sobem no próximo login/salvamento
+(diff contra o snapshot persistido). IDs são uuid do banco
+(`crypto.randomUUID()` pros novos; IDs antigos locais são remapeados).
+Número ORC-/OS- é do **trigger + `empresa_contadores`**: o app não manda
+número no insert, adota o número retornado (conflito de número tem retry)
+e deriva a sequência do contador/maior número.
 
-## Limites honestos
+## Mapa tabela a tabela
 
-Protótipo: sem login, banco/SQL, host, nota fiscal ou WhatsApp API.
-Preço R$ 49,90 é hipótese de piloto, ainda não vendido/cobrado.
-Na versão real: login de provedor consolidado, permissão por
-empresa/objeto conferida no servidor, token hasheado/expirável/
-revogável, upload validado no servidor, backup com restore testado
-(skill `ui_seguranca_saas`). Validar com donos reais antes do backend.
+| Tabela | O que migrou |
+|---|---|
+| `empresas` | Config: nome, cidade, WhatsApp, Pix, garantia padrão (update; criar é via RPC `criar_empresa`) |
+| `usuarios_empresa` | Login/empresa/papel (já existia; sem tela de convites ainda) |
+| `empresa_contadores` | Leitura pra sequência; escrita só pelo trigger |
+| `clientes` | nome, WhatsApp, endereço (+ email/observações guardados, ainda sem campo na tela) |
+| `equipamentos` | descrição, local (+ marca/modelo/série/BTUs/próxima limpeza guardados, sem tela) |
+| `orcamentos` | número (trigger), cliente/equipamento, serviço, descrição, status (`alteracao` ↔ `alteracao_solicitada`), versão atual, validade/garantia, enviado/visualizado/decidido/expira, `token_hash` = SHA-256 do token (cru só neste aparelho) |
+| `orcamento_versoes` | snapshot por versão (subtotal/desconto/total); `fechada_em` ao marcar enviado — versão fechada é imutável e o sync insere itens antes de fechar |
+| `orcamento_itens` | itens da versão, com ordem |
+| `orcamento_decisoes` | aprovado/recusado/alteração + mensagem (append-only) |
+| `ordens_servico` | número (trigger), orçamento/versão, cliente/equipamento, retorno de garantia, snapshot de itens/desconto, valor, status, garantia, vencimento, nota de peça, concluída/cancelada + motivo |
+| `visitas` | agendamento (data + janela → início/fim); nome do técnico vai em `observacoes` com prefixo `tecnico:` porque técnico da tela ainda é nome, não usuário |
+| `execucoes` | execução por tentativa (reabrir arquiva), observações, cliente ausente + motivo, aceite (assinatura/digitado/ausente) |
+| `checklist_execucao` | itens com estado feito/não se aplica/pendente e rótulo preservado |
+| `pagamentos` | valor, forma, data, estorno com motivo (lançamento nunca apaga) |
+| `anexos` + Storage `os-anexos` | foto antes/depois e assinatura sobem pro bucket privado (`<empresa>/<os>/<tipo>-<uuid>.<ext>`); exibição por URL assinada de 1 h. Se não subir, o indicador mostra erro e tenta de novo — foto nunca some calada |
+| `eventos` | histórico de orçamento/OS (texto + data; hora registrada é meio-dia do dia) |
+| `convites_empresa` | não usado ainda (sem tela de convite) |
+
+## O que ficou fora (e por quê)
+
+- **Link público entre aparelhos**: `#/o/<token>` continua **local**
+  (só abre neste aparelho/navegador) e a tela avisa isso. Link externo
+  real espera uma **Edge Function** no servidor chamando
+  `obter_orcamento_publico`/`decidir_orcamento_publico` — são funções
+  `service_role` e não podem ser expostas no navegador. Decisão tomada
+  neste aparelho sincroniza; em outro aparelho, o link aparece inválido.
+  Token gerado em outro aparelho não pode ser recuperado (banco guarda
+  só o hash): revogar gera um novo neste aparelho.
+- **Dono e técnicos (nomes)**: `empresas` não tem esses campos; ficam
+  neste aparelho (`localStorage` por empresa), avisado em Configurações.
+  Técnico como usuário de verdade (`tecnico_user_id`) espera convites.
+- **Rascunho do formulário e tema**: locais, de propósito.
+- **PDF do orçamento/comprovante**: gerado na hora no aparelho, não sobe
+  pro Storage (`pdf_orcamento`/`pdf_comprovante` sem uso ainda).
+- **Append-only de verdade**: desfazer local não apaga decisão/evento/
+  pagamento do banco (sem policy de delete) — no próximo carregamento
+  eles voltam. Apagar orçamento já enviado ou OS com pagamento também é
+  negado pelo banco e aparece como erro ao salvar.
+- **Papel técnico**: por RLS não vê orçamentos nem pagamentos — essas
+  telas aparecem vazias pra ele. Atendente não salva Configurações da
+  empresa (update é dono/admin) e vê o erro.
+- **Foto offline depois de recarregar**: a URL assinada dura 1 h; sem
+  internet e com URL vencida, a foto só volta ao reconectar (continua
+  guardada no Storage).
+
+## Comportamentos que continuam
+
+Orçamento ≠ OS; rascunho não aprovável; copiar link/PDF não marca
+enviado (botão explícito); versão anterior guardada; expiração derivada
+em tudo; busca com `OS-`/`ORC-`; conflito de agenda por intervalo;
+comprovante só de OS concluída; reabrir arquiva a execução anterior;
+estorno preserva o lançamento; export JSON sem tokens; CSV neutraliza
+fórmula; CSP no HTML. PDF A4 gerado no aparelho, compartilhável no
+WhatsApp pelo menu do celular. Preço R$ 49,90 é hipótese de piloto,
+ainda não vendido/cobrado.
 
 ## Teste reproduzível
 
-`node testes.mjs` — Chromium headless via CDP, sem dependências:
-sobe servidor local, clica nos fluxos (criar rascunho → copiar não
-envia → marcar enviado → preview só leitura → aprovar → OS aberta;
-expirado; conflito por intervalo; comprovante bloqueado; campo
-travado; reabrir; estorno) e confere overflow em
+`node testes.mjs` — Chromium headless via CDP, sem dependências e **sem
+tocar no Supabase real**: fetch stubado com banco falso em memória
+(REST + Storage + trigger de número + versão fechada imutável). Cobre
+conta nova vazia, seed antigo limpo, seed + dado real preservado e
+subindo pro banco, exemplo marcado sincronizando, queries filtradas por
+`empresa_id`, foto subindo e voltando com URL assinada, fluxos
+(rascunho → enviado → preview → aprovar → OS; expirado; conflito;
+comprovante bloqueado; campo travado; reabrir; estorno) e overflow em
 1440/1024/800/700/640/360 × claro/escuro × 7 rotas.
-Resultado v4: **114 checks, 0 falhas** (+ checks de PDF: botões, arquivo
-`%PDF` gerado e fallback de compartilhamento). Prints `v6-*` em `screenshots/`.
+Resultado: **146 checks, 0 falhas**. Prints em `screenshots/`.
+O teste real contra o Supabase (conta nova, segundo aparelho, papéis)
+é manual, depois do deploy.
