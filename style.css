@@ -376,3 +376,22 @@ a.metric:hover{background:var(--surface-2);text-decoration:none}
 h1:focus{outline:none}
 .logo>div{min-width:0}
 .logo span{display:block;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- login ---------- */
+.auth-wrap{min-height:100dvh;display:grid;place-items:center;padding:20px 16px;position:relative}
+.auth-tema{position:absolute;top:16px;right:16px}
+.auth-card{width:min(420px,100%);display:flex;flex-direction:column;gap:16px;padding:28px 24px}
+.auth-logo{padding:0}
+.auth-card h1{font-size:24px}
+.auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--surface-2);
+  border:1px solid var(--border);border-radius:var(--radius-s);padding:4px}
+.auth-tabs button{min-height:44px;border:0;border-radius:6px;background:transparent;
+  color:var(--muted);font-weight:600}
+.auth-tabs button.active{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.auth-card input{min-height:48px}
+.auth-btn{width:100%;min-height:52px;font-size:16px}
+.auth-rodape{line-height:1.45}
+.user-meta{min-width:0}
+.user-meta b,.user-meta div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sair-btn{width:100%;margin-top:8px}
+@media (max-width:420px){.auth-card{padding:22px 16px}}

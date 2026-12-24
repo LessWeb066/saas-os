@@ -2,9 +2,9 @@
 /* ClimaSul OS v4 — protótipo navegável, conserto geral da análise v2.
    Orçamento ≠ OS. Página do cliente isolada por token (#/o/<token>).
    Tudo amarrado ao ID certo. Dinheiro em centavos. Datas ISO.
-   Sem login/banco/host real nesta fase: estado salvo no aparelho.
-   Regras de produção futuras: skill ui_seguranca_saas (servidor confere
-   dono/empresa/permissão, token hasheado, upload validado no servidor). */
+   Login real via Supabase Auth (fetch direto, sem biblioteca) e empresa
+   criada no banco com RLS. Dados do app ainda locais neste aparelho,
+   separados por usuário, até a migração do CRUD pro banco. */
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const norm=s=>String(s??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
@@ -63,7 +63,15 @@ const CHECKLISTS={
 const SERVICOS=Object.keys(CHECKLISTS);
 
 /* ---------------- estado ---------------- */
-const LS_KEY="climasul-os-v3"; /* mesma chave: migra dados existentes, não apaga */
+const LS_BASE="climasul-os-v3";
+/* Dados locais separados por usuário: chave = base + "-" + user id.
+   Decisão de segurança: dados antigos da chave sem usuário NÃO são
+   migrados pro primeiro que entrar (num aparelho compartilhado, isso
+   entregaria dados de um pra conta do outro). Cada usuário começa com
+   seed novo; o legado fica intacto e só a página pública do cliente
+   ainda lê dele pra links antigos continuarem abrindo. */
+let lsChave=null; /* null = sem usuário: nada é salvo */
+let usuario=null,sessao=null,authPronto=false,authModo="entrar",authAviso=null;
 function seed(){
   const h=hojeISO();
   const cli=[
@@ -140,7 +148,6 @@ function seed(){
     config:{empresa:"ClimaSul OS",cidade:"Camboriú/SC",dono:"Marcos Almeida",whatsEmpresa:"47999887766",
       pix:"financeiro@climasul.example",garantiaPadrao:90,tecnicos:["Marcos","Rafael"]}};
 }
-let state,persistErro=null,recuperouBackup=false;
 function migrar(st){
   if(!st||!Array.isArray(st.clientes)||!Array.isArray(st.orcamentos)||!Array.isArray(st.ordens))return null;
   st.equipamentos=st.equipamentos||[];st.config=st.config||seed().config;
@@ -157,22 +164,47 @@ function migrar(st){
       o.itensSnapshot=oo?JSON.parse(JSON.stringify(oo.itens)):[];o.descontoSnapshotCent=oo?oo.descontoCent:0}});
   st.versao=4;return st;
 }
-try{const raw=localStorage.getItem(LS_KEY);
-  if(!raw)state=seed();
-  else{try{state=migrar(JSON.parse(raw));if(!state)throw new Error("formato")}
-    catch(e){try{localStorage.setItem(LS_KEY+"-backup-corrompido",raw)}catch(_){ }
-      state=seed();recuperouBackup=true}}
-}catch(e){state=seed();}
+let state=seed(),persistErro=null,recuperouBackup=false;
+function carregarEstado(chave){
+  try{const raw=localStorage.getItem(chave);
+    if(!raw)return{st:seed(),novo:true,recuperou:false};
+    try{const st=migrar(JSON.parse(raw));if(!st)throw new Error("formato");
+      return{st,novo:false,recuperou:false}}
+    catch(e){try{localStorage.setItem(chave+"-backup-corrompido",raw)}catch(_){ }
+      return{st:seed(),novo:true,recuperou:true}}
+  }catch(e){return{st:seed(),novo:true,recuperou:false}}
+}
+function ativarEstadoDoUsuario(userId,empresaNome){
+  lsChave=LS_BASE+"-"+userId;
+  const r=carregarEstado(lsChave);
+  state=r.st;recuperouBackup=r.recuperou;persistErro=null;
+  if(r.novo&&empresaNome)state.config.empresa=empresaNome;
+  save();
+}
+/* Página pública sem login: procura o token nos dados já salvos neste
+   aparelho (legado ou de algum usuário) sem expor o resto do app. */
+function estadoParaTokenPublico(tok){
+  if(state.orcamentos.some(o=>o.token===tok))return true;
+  try{for(let i=0;i<localStorage.length;i++){
+    const chave=localStorage.key(i);
+    if(!chave||!chave.startsWith(LS_BASE)||chave.includes("backup"))continue;
+    if(chave===lsChave)continue;
+    try{const st=migrar(JSON.parse(localStorage.getItem(chave)));
+      if(st&&st.orcamentos.some(o=>o.token===tok)){state=st;lsChave=chave;return true}}
+    catch(_){ }
+  }}catch(_){ }
+  return false;
+}
 let avisouPersist=false;
 function save(){
-  try{localStorage.setItem(LS_KEY,JSON.stringify(state));persistErro=null;return true}
+  if(!lsChave)return true; /* sem usuário logado, não persiste nada */
+  try{localStorage.setItem(lsChave,JSON.stringify(state));persistErro=null;return true}
   catch(e){persistErro="Não consegui salvar neste aparelho (espaço cheio?). Exporte em Configurações antes de fechar.";
     if(!avisouPersist){avisouPersist=true;setTimeout(()=>toast(persistErro),50)}
     return false}
 }
-save();
 window.addEventListener("storage",e=>{
-  if(e.key!==LS_KEY||!e.newValue)return;
+  if(!lsChave||e.key!==lsChave||!e.newValue)return;
   try{const novo=migrar(JSON.parse(e.newValue));if(novo){state=novo;render();
     toast("Dados atualizados em outra aba foram carregados.")}}catch(_){ }
 });
@@ -298,8 +330,10 @@ function shell(conteudo,rotaAtual){
     ${NAV.map(([rota,label,ic])=>`<a class="nav-item ${rotaAtual===rota?"active":""}" ${rotaAtual===rota?'aria-current="page"':""} href="#/${rota}">${icons[ic]}${label}
       ${rota==="orcamentos"&&aguardando?`<span class="nav-badge" aria-label="${aguardando} aguardando aprovação">${aguardando}</span>`:""}</a>`).join("")}
     </nav>
-    <div class="sidebar-foot"><div class="user-chip"><div class="avatar">${esc(initials(cfg.dono))}</div>
-      <div><b class="small">${esc(cfg.dono)}</b><div class="faint small">Dono · dados de demonstração</div></div></div></div>
+    <div class="sidebar-foot"><div class="user-chip"><div class="avatar">${esc(initials(usuario?usuario.empresaNome||cfg.empresa:cfg.dono))}</div>
+      <div class="user-meta"><b class="small">${esc(usuario?usuario.empresaNome||cfg.empresa:cfg.empresa)}</b>
+      <div class="faint small">${esc(usuario?usuario.email:"")}</div></div></div>
+      <button class="btn ghost sm sair-btn" id="btn-sair" type="button">Sair</button></div>
   </aside>
   <div class="main">
     <header class="topbar">
@@ -319,12 +353,15 @@ function shell(conteudo,rotaAtual){
 }
 function ligarShell(){
   $("#btn-tema")?.addEventListener("click",alternarTema);
+  $("#btn-sair")?.addEventListener("click",sair);
   $("#btn-mais")?.addEventListener("click",()=>{
     const box=abrirModal(`<h2>Mais</h2><nav class="stack" aria-label="Mais telas">
       <a class="btn ghost" href="#/clientes">Clientes</a>
       <a class="btn ghost" href="#/financeiro">Financeiro</a>
       <a class="btn ghost" href="#/config">Configurações</a>
-      <a class="btn" href="#/novo-orcamento">+ Novo orçamento</a></nav>`);
+      <a class="btn" href="#/novo-orcamento">+ Novo orçamento</a>
+      <button class="btn ghost" id="mais-sair" type="button">Sair (${esc(usuario?usuario.email:"")})</button></nav>`);
+    $("#mais-sair",box)?.addEventListener("click",()=>{fecharModal();sair()});
     $$("a",box).forEach(a=>a.onclick=()=>fecharModal());
   });
   $("#busca-form")?.addEventListener("submit",e=>{
@@ -470,10 +507,10 @@ function ligarOrcamentos(){
   $$("[data-filtro-orc]").forEach(b=>b.onclick=()=>{filtroOrc=b.dataset.filtroOrc;render()});
 }
 
-const DRAFT_KEY="climasul-rascunho-orc";
+const draftKey=()=>"climasul-rascunho-orc-"+(usuario?usuario.id:"anon");
 function screenNovoOrcamento(prefill={}){
   let draft={};
-  try{draft=JSON.parse(localStorage.getItem(DRAFT_KEY)||"{}")}catch(e){}
+  try{draft=JSON.parse(localStorage.getItem(draftKey())||"{}")}catch(e){}
   const d={...draft,...prefill};
   if(d.clienteId&&!d.nome){const c0=cliente(d.clienteId);
     if(c0){d.nome=c0.nome;d.fone=fmtFone(c0.fone);d.endereco=c0.endereco||""}}
@@ -564,7 +601,7 @@ function ligarNovoOrcamento(){
       endereco:$("#f-endereco").value,servico:$("#f-servico").value,equipamento:$("#f-equip").value,
       descricao:$("#f-descricao").value,itens:lerItensForm(),desconto:$("#f-desconto").value,
       validade:$("#f-validade").value,garantia:$("#f-garantia").value};
-    try{localStorage.setItem(DRAFT_KEY,JSON.stringify(d))}catch(e){}
+    try{localStorage.setItem(draftKey(),JSON.stringify(d))}catch(e){}
     atualizarTotal();
   };
   form.addEventListener("input",salvarRascunho);
@@ -586,7 +623,7 @@ function ligarNovoOrcamento(){
   $("#descartar").onclick=async()=>{
     const ok=await confirmar({titulo:"Descartar rascunho?",texto:"O que você digitou neste formulário será apagado.",
       confirmarLabel:"Descartar",perigo:true});
-    if(ok){localStorage.removeItem(DRAFT_KEY);render();toast("Rascunho descartado.")}
+    if(ok){localStorage.removeItem(draftKey());render();toast("Rascunho descartado.")}
   };
   form.addEventListener("submit",async e=>{
     e.preventDefault();
@@ -633,7 +670,7 @@ function ligarNovoOrcamento(){
     orc.versoes=[{versao:1,itens:JSON.parse(JSON.stringify(orc.itens)),descontoCent:orc.descontoCent,
       totalCent:totalOrc(orc),criadoEm:hojeISO()}];
     state.orcamentos.push(orc);save();
-    localStorage.removeItem(DRAFT_KEY);
+    localStorage.removeItem(draftKey());
     location.hash="#/orcamento/"+orc.id;
     toast(`Orçamento ORC-${orc.numero} criado como rascunho. Marque como enviado quando mandar pro cliente.`);
   });
@@ -1613,7 +1650,7 @@ function ligarEquipamento(id){
   const e=equip(id);if(!e)return;
   $("#orc-retorno")?.addEventListener("click",()=>{
     const c=cliente(e.clienteId);
-    try{localStorage.setItem(DRAFT_KEY,JSON.stringify({
+    try{localStorage.setItem(draftKey(),JSON.stringify({
       clienteId:e.clienteId,nome:c?.nome||"",fone:c?fmtFone(c.fone):"",endereco:c?.endereco||"",
       servico:(()=>{const u=state.ordens.filter(o=>o.equipamentoId===e.id&&o.concluidaEm)
         .sort((a,b)=>b.concluidaEm.localeCompare(a.concluidaEm))[0];
@@ -1706,6 +1743,11 @@ function screenConfig(){
     </div>
     <div><button class="btn" type="submit">Salvar configurações</button></div>
   </section></form>
+  <section class="card stack"><h2>Conta</h2>
+    <p class="muted">Empresa: <b>${esc(usuario?usuario.empresaNome||cfg.empresa:cfg.empresa)}</b><br>
+    E-mail: <b>${esc(usuario?usuario.email:"—")}</b>${usuario&&usuario.papel?`<br>Seu papel: <b>${esc(usuario.papel)}</b>`:""}</p>
+    <div><button class="btn ghost" id="config-sair" type="button">Sair da conta</button></div>
+  </section>
   <section class="card stack"><h2>Seus dados são seus</h2>
     <p class="muted small">Exporte quando quiser, sem pedir permissão. CSV é o resumo das ordens (abre no Excel); JSON é a cópia completa dos dados, sem os tokens dos links.</p>
     <div class="row">
@@ -1716,8 +1758,9 @@ function screenConfig(){
   <section class="card stack"><h2>Plano</h2>
     <p class="muted">Hipótese de piloto (ainda não vendido nem cobrado): <b>R$ 49,90/mês</b>, dono + até 3 técnicos, ordens sem teto, teste de 14 dias.
     Preço só vira decisão depois de validar com donos de empresa de verdade.</p>
-    <p class="faint small">Protótipo de demonstração: dados fictícios salvos só neste aparelho, sem login/banco/host reais nesta fase.
-    Na versão real: login de provedor consolidado, permissão conferida no servidor, isolamento entre empresas e backup testado.</p>
+    <p class="faint small">Login e empresa já são reais (banco com isolamento entre empresas).
+    Os dados de orçamentos/ordens ainda ficam salvos só neste aparelho, separados por usuário,
+    até a migração completa pro banco. Não use como único registro de cliente real ainda.</p>
     <div><button class="btn danger" id="resetar">Restaurar dados de demonstração</button></div>
   </section>`,"config");
 }
@@ -1727,6 +1770,7 @@ function baixar(nome,conteudo,tipo){
   setTimeout(()=>URL.revokeObjectURL(url),4000);
 }
 function ligarConfig(){
+  $("#config-sair")?.addEventListener("click",sair);
   $("#form-config")?.addEventListener("submit",e=>{
     e.preventDefault();
     const cfg=state.config;
@@ -1761,10 +1805,243 @@ function ligarConfig(){
       texto:"Volta pros dados fictícios originais e apaga o que você criou neste aparelho.",
       confirmarLabel:"Restaurar",perigo:true});
     if(!ok)return;
-    try{localStorage.setItem(LS_KEY+"-backup-antes-reset",JSON.stringify(state))}catch(e){}
-    state=seed();save();localStorage.removeItem(DRAFT_KEY);
+    try{localStorage.setItem(lsChave+"-backup-antes-reset",JSON.stringify(state))}catch(e){}
+    state=seed();save();localStorage.removeItem(draftKey());
     location.hash="#/hoje";render();toast("Demonstração restaurada.");
   });
+}
+
+/* ---------------- login real (Supabase Auth via fetch, sem biblioteca) ----------------
+   Sessão em sessionStorage (não localStorage): morre ao fechar a aba,
+   reduzindo a janela de exposição do token num aparelho compartilhado;
+   o refresh_token renova o access_token antes de expirar. A senha nunca
+   é guardada aqui — quem guarda (com hash) é o Supabase Auth.
+   Rate limit abaixo é só UX no front; o limite que vale é o do servidor. */
+const SB=window.CLIMASUL_CONFIG||{};
+const sbConfigurado=()=>!!SB.SUPABASE_URL&&!!SB.SUPABASE_ANON_KEY&&SB.SUPABASE_ANON_KEY!=="PREENCHER";
+const SESSAO_KEY="climasul-sessao";
+let refreshTimer=null;
+function guardarSessao(dados){
+  sessao={access_token:dados.access_token,refresh_token:dados.refresh_token,
+    expires_at:dados.expires_at?dados.expires_at*1000:Date.now()+(dados.expires_in||3600)*1000,
+    user:dados.user?{id:dados.user.id,email:dados.user.email}:sessao?.user};
+  try{sessionStorage.setItem(SESSAO_KEY,JSON.stringify(sessao))}catch(_){ }
+  agendarRefresh();
+}
+function limparSessao(){
+  sessao=null;usuario=null;lsChave=null;state=seed();recuperouBackup=false;
+  try{sessionStorage.removeItem(SESSAO_KEY)}catch(_){ }
+  if(refreshTimer)clearTimeout(refreshTimer);
+}
+function agendarRefresh(){
+  if(refreshTimer)clearTimeout(refreshTimer);
+  if(!sessao)return;
+  const falta=sessao.expires_at-Date.now()-60000;
+  refreshTimer=setTimeout(()=>{renovarSessao().catch(()=>{})},Math.max(5000,falta));
+}
+async function sbFetch(caminho,opcoes={},tentarRefresh=true){
+  const headers={apikey:SB.SUPABASE_ANON_KEY,
+    Authorization:"Bearer "+(sessao?.access_token||SB.SUPABASE_ANON_KEY)};
+  if(opcoes.body!==undefined)headers["Content-Type"]="application/json";
+  const r=await fetch(SB.SUPABASE_URL+caminho,{method:opcoes.method||"GET",headers,
+    body:opcoes.body!==undefined?JSON.stringify(opcoes.body):undefined});
+  if(r.status===401&&tentarRefresh&&sessao?.refresh_token&&!caminho.startsWith("/auth/v1/token")){
+    if(await renovarSessao())return sbFetch(caminho,opcoes,false);
+  }
+  const texto=await r.text();
+  let dados=null;try{dados=texto?JSON.parse(texto):null}catch(_){ }
+  return{ok:r.ok,status:r.status,dados};
+}
+async function renovarSessao(){
+  if(!sessao?.refresh_token)return false;
+  try{
+    const r=await sbFetch("/auth/v1/token?grant_type=refresh_token",
+      {method:"POST",body:{refresh_token:sessao.refresh_token}},false);
+    if(!r.ok||!r.dados?.access_token)return false;
+    guardarSessao(r.dados);return true;
+  }catch(_){return false}
+}
+function mensagemErroAuth(status,dados){
+  const m=String(dados?.msg||dados?.message||dados?.error_description||dados?.error||"").toLowerCase();
+  if(status===429||m.includes("rate limit"))return"Muitas tentativas. Espere um pouco e tente de novo.";
+  if(m.includes("invalid login credentials"))return"E-mail ou senha incorretos. Confira e tente de novo.";
+  if(m.includes("already registered")||m.includes("already been registered"))return"Esse e-mail já tem conta. Toque em Entrar.";
+  if(m.includes("email not confirmed"))return"Confirme seu e-mail pelo link que enviamos e depois entre.";
+  if(m.includes("password"))return"Senha fraca demais. Use pelo menos 8 caracteres, misturando letras e números.";
+  if(m.includes("invalid email")||m.includes("unable to validate email"))return"E-mail inválido. Confira o endereço digitado.";
+  return"Não consegui concluir agora. Confira os dados e tente de novo.";
+}
+const nomeEmpresaPendente=email=>{
+  try{return localStorage.getItem("climasul-empresa-pendente-"+String(email||"").toLowerCase())||""}catch(_){return""}};
+function guardarEmpresaPendente(email,nome){
+  try{const k="climasul-empresa-pendente-"+String(email||"").toLowerCase();
+    if(nome)localStorage.setItem(k,nome);else localStorage.removeItem(k)}catch(_){ }
+}
+/* Garante empresa do usuário: consulta usuarios_empresa (RLS só deixa ver
+   a própria) e, se não tiver, cria via RPC criar_empresa(p_nome).
+   Retorna true se ficou com empresa; false se falta informar o nome. */
+async function garantirEmpresa(nomeInformado){
+  const r=await sbFetch("/rest/v1/usuarios_empresa?select=empresa_id,papel&user_id=eq."+
+    encodeURIComponent(usuario.id)+"&ativo=eq.true");
+  if(!r.ok)throw new Error("usuarios_empresa "+r.status);
+  const linhas=Array.isArray(r.dados)?r.dados:[];
+  if(linhas.length){
+    usuario.empresaId=linhas[0].empresa_id;usuario.papel=linhas[0].papel;
+    const e=await sbFetch("/rest/v1/empresas?select=nome&id=eq."+encodeURIComponent(usuario.empresaId));
+    usuario.empresaNome=(Array.isArray(e.dados)&&e.dados[0]?.nome)||nomeInformado||"Minha empresa";
+  }else{
+    const nome=String(nomeInformado||"").trim();
+    if(!nome)return false;
+    const rpc=await sbFetch("/rest/v1/rpc/criar_empresa",{method:"POST",body:{p_nome:nome}});
+    if(!rpc.ok)throw new Error("criar_empresa "+rpc.status);
+    usuario.empresaId=rpc.dados;usuario.papel="dono";usuario.empresaNome=nome;
+  }
+  guardarEmpresaPendente(usuario.email,"");
+  ativarEstadoDoUsuario(usuario.id,usuario.empresaNome);
+  return true;
+}
+async function aposLogin(nomeEmpresa){
+  const u=await sbFetch("/auth/v1/user");
+  if(!u.ok||!u.dados?.id)throw new Error("user "+u.status);
+  usuario={id:u.dados.id,email:u.dados.email};
+  const ok=await garantirEmpresa(nomeEmpresa||nomeEmpresaPendente(usuario.email));
+  if(!ok)authModo="empresa";
+  return ok;
+}
+async function sair(){
+  try{if(sessao)await sbFetch("/auth/v1/logout",{method:"POST"},false)}catch(_){ }
+  limparSessao();authModo="entrar";authAviso=null;
+  if(location.hash&&location.hash!=="#/hoje")location.hash="#/hoje";
+  render();toast("Você saiu. Até logo!");
+}
+/* rate limit de UX: 5 falhas em 5 min bloqueia o botão por 30s */
+function tentativas(){try{return JSON.parse(sessionStorage.getItem("climasul-tentativas")||"[]")}catch(_){return[]}}
+function registrarFalha(){
+  const agora=Date.now();
+  const lista=[...tentativas().filter(t=>agora-t<5*60000),agora];
+  try{sessionStorage.setItem("climasul-tentativas",JSON.stringify(lista))}catch(_){ }
+  return lista.length>=5?agora+30000:0;
+}
+function bloqueadoAte(){
+  const agora=Date.now(),lista=tentativas().filter(t=>agora-t<5*60000);
+  return lista.length>=5?lista[lista.length-1]+30000:0;
+}
+function screenLogin(){
+  const modo=authModo;
+  const titulo=modo==="cadastro"?"Criar sua conta":modo==="empresa"?"Falta o nome da empresa":"Entrar";
+  const sub=modo==="cadastro"?"Sua empresa, seus orçamentos e ordens num lugar só."
+    :modo==="empresa"?"Conta criada. Como se chama sua empresa?"
+    :"Entre pra ver orçamentos, ordens e retornos da sua empresa.";
+  return `<div class="auth-wrap">
+  <button class="icon-btn auth-tema" id="btn-tema" aria-label="Alternar tema claro/escuro" aria-pressed="${temaAtual()==="dark"}">${temaAtual()==="dark"?icons.sol:icons.lua}</button>
+  <main class="auth-card card">
+    <div class="logo auth-logo"><div class="logo-mark">${icons.floco}</div>
+      <div><b>ClimaSul OS</b><span>Orçamentos e ordens de serviço</span></div></div>
+    <h1>${titulo}</h1><p class="muted">${sub}</p>
+    ${!sbConfigurado()?`<div class="notice warn" role="alert">Login ainda não configurado neste aparelho. Avise o suporte.</div>`:""}
+    ${authAviso?`<div class="notice ok" role="status">${esc(authAviso)}</div>`:""}
+    ${modo!=="empresa"?`<div class="auth-tabs" role="tablist" aria-label="Entrar ou criar conta">
+      <button type="button" role="tab" aria-selected="${modo==="entrar"}" class="${modo==="entrar"?"active":""}" data-modo="entrar">Entrar</button>
+      <button type="button" role="tab" aria-selected="${modo==="cadastro"}" class="${modo==="cadastro"?"active":""}" data-modo="cadastro">Criar conta</button>
+    </div>`:""}
+    <form id="form-auth" class="stack" novalidate>
+      ${modo!=="entrar"?`<div class="field"><label for="auth-empresa">Nome da empresa</label>
+        <input id="auth-empresa" autocomplete="organization" placeholder="Ex.: ClimaSul Refrigeração" required></div>`:""}
+      ${modo!=="empresa"?`<div class="field"><label for="auth-email">E-mail</label>
+        <input id="auth-email" type="email" autocomplete="email" inputmode="email" placeholder="voce@empresa.com.br" required></div>
+      <div class="field"><label for="auth-senha">Senha</label>
+        <input id="auth-senha" type="password" autocomplete="${modo==="cadastro"?"new-password":"current-password"}" placeholder="${modo==="cadastro"?"Pelo menos 8 caracteres":"Sua senha"}" required>
+        ${modo==="cadastro"?`<span class="hint">Pelo menos 8 caracteres, com letras e números.</span>`:""}</div>`:""}
+      <span class="error" id="auth-erro" role="alert" hidden></span>
+      <button class="btn auth-btn" id="auth-submit" type="submit">${modo==="cadastro"?"Criar conta e entrar":modo==="empresa"?"Salvar e entrar":"Entrar"}</button>
+    </form>
+    <p class="faint small auth-rodape">Sua senha fica guardada com hash no provedor de login — a gente nunca vê sua senha.
+    Cada empresa só enxerga os próprios dados.</p>
+  </main></div>`;
+}
+function ligarLogin(){
+  $("#btn-tema")?.addEventListener("click",alternarTema);
+  $$("[data-modo]").forEach(b=>b.onclick=()=>{authModo=b.dataset.modo;authAviso=null;render()});
+  const form=$("#form-auth");if(!form)return;
+  const erroEl=$("#auth-erro"),btn=$("#auth-submit");
+  const mostrarErro=m=>{erroEl.textContent=m;erroEl.hidden=false};
+  let contador=null;
+  const travarSeBloqueado=()=>{
+    const ate=bloqueadoAte(),falta=Math.ceil((ate-Date.now())/1000);
+    if(falta>0){btn.disabled=true;btn.textContent=`Espere ${falta}s pra tentar de novo`;
+      contador=setTimeout(travarSeBloqueado,1000);return true}
+    btn.disabled=false;return false;
+  };
+  travarSeBloqueado();
+  form.addEventListener("submit",async e=>{
+    e.preventDefault();
+    if(contador)clearTimeout(contador);
+    if(travarSeBloqueado())return;
+    erroEl.hidden=true;
+    if(!sbConfigurado()){mostrarErro("Login ainda não configurado. Avise o suporte.");return}
+    const empresa=$("#auth-empresa")?.value.trim()||"";
+    const email=$("#auth-email")?.value.trim().toLowerCase()||"";
+    const senha=$("#auth-senha")?.value||"";
+    if(authModo!=="entrar"&&empresa.length<2){mostrarErro("Informe o nome da empresa.");$("#auth-empresa")?.focus();return}
+    if(authModo!=="empresa"){
+      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){mostrarErro("E-mail inválido. Confira o endereço digitado.");$("#auth-email")?.focus();return}
+      if(authModo==="cadastro"&&senha.length<8){mostrarErro("Senha curta demais. Use pelo menos 8 caracteres.");$("#auth-senha")?.focus();return}
+      if(!senha){mostrarErro("Informe sua senha.");$("#auth-senha")?.focus();return}
+    }
+    btn.disabled=true;btn.textContent="Aguarde…";
+    try{
+      if(authModo==="empresa"){
+        if(await garantirEmpresa(empresa)){authModo="entrar";authAviso=null;
+          if(location.hash!=="#/hoje")location.hash="#/hoje";render();
+          toast("Empresa criada. Bem-vindo!")}
+        return;
+      }
+      if(authModo==="cadastro"){
+        guardarEmpresaPendente(email,empresa);
+        const r=await sbFetch("/auth/v1/signup",{method:"POST",
+          body:{email,password:senha,data:{empresa_nome:empresa}}},false);
+        if(!r.ok){registrarFalha();mostrarErro(mensagemErroAuth(r.status,r.dados));return}
+        if(r.dados?.access_token){guardarSessao(r.dados);await aposLogin(empresa)}
+        else{authModo="entrar";authAviso="Conta criada! Confirme seu e-mail pelo link enviado e depois entre aqui.";render();return}
+      }else{
+        const r=await sbFetch("/auth/v1/token?grant_type=password",{method:"POST",
+          body:{email,password:senha}},false);
+        if(!r.ok||!r.dados?.access_token){registrarFalha();
+          mostrarErro(mensagemErroAuth(r.status,r.dados));return}
+        guardarSessao(r.dados);await aposLogin("");
+      }
+      try{sessionStorage.removeItem("climasul-tentativas")}catch(_){ }
+      authAviso=null;
+      if(authModo!=="empresa"){if(location.hash!=="#/hoje")location.hash="#/hoje";render();
+        toast("Bem-vindo, "+(usuario?.empresaNome||"")+"!")}
+      else render();
+    }catch(err){
+      mostrarErro("Sem conexão ou servidor indisponível. Confira sua internet e tente de novo.");
+    }finally{
+      if(document.body.contains(btn)&&!bloqueadoAte()){btn.disabled=false;
+        btn.textContent=authModo==="cadastro"?"Criar conta e entrar":authModo==="empresa"?"Salvar e entrar":"Entrar"}
+      travarSeBloqueado();
+    }
+  });
+}
+async function iniciarAuth(){
+  try{const raw=sessionStorage.getItem(SESSAO_KEY);
+    if(raw)sessao=JSON.parse(raw)}catch(_){sessao=null}
+  if(!sessao?.access_token){authPronto=true;render();return}
+  try{
+    if(sessao.expires_at<Date.now()+30000&&!(await renovarSessao()))throw new Error("sessao vencida");
+    await aposLogin("");
+    agendarRefresh();
+  }catch(err){
+    if(err instanceof TypeError&&sessao.user){
+      /* sem rede: mantém sessão local e dados do aparelho; servidor
+         volta a conferir na próxima chamada com conexão. */
+      usuario={id:sessao.user.id,email:sessao.user.email,empresaNome:"Minha empresa"};
+      ativarEstadoDoUsuario(usuario.id,"");
+      toast("Sem conexão: mostrando os dados deste aparelho.");
+    }else limparSessao();
+  }
+  authPronto=true;render();
 }
 
 /* ---------------- roteador ---------------- */
@@ -1780,8 +2057,13 @@ function render(){
   const{partes,params}=parseRota();
   const app=$("#app");
   let html="",ligar=null;
-  if(partes[0]==="o"&&partes[1]){const pv=params.get("preview")==="1";
+  if(partes[0]==="o"&&partes[1]){estadoParaTokenPublico(partes[1]);
+    const pv=params.get("preview")==="1";
     html=screenPublica(partes[1],pv);ligar=()=>ligarPublica(partes[1],pv)}
+  else if(!authPronto){html=`<div class="auth-wrap"><main class="auth-card card">
+    <div class="logo auth-logo"><div class="logo-mark">${icons.floco}</div>
+    <div><b>ClimaSul OS</b><span>Carregando…</span></div></div></main></div>`}
+  else if(!usuario||authModo==="empresa"){html=screenLogin();ligar=ligarLogin}
   else if(!partes.length||partes[0]==="hoje"){html=screenHoje()}
   else if(partes[0]==="orcamentos"){html=screenOrcamentos();ligar=ligarOrcamentos}
   else if(partes[0]==="novo-orcamento"){
@@ -1818,3 +2100,4 @@ function render(){
 }
 window.addEventListener("hashchange",render);
 render();
+iniciarAuth();
