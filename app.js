@@ -649,6 +649,139 @@ function itensHtml(o){
     <div class="total-bar" style="margin-top:12px"><span class="muted">Total</span><div class="spacer"></div>
       <span class="price">${brl(totalOrc(o))}</span></div></div>`;
 }
+
+/* ---------------- PDF do orçamento ----------------
+   Design pesquisado: A4 seco/elegante, muito respiro, 1 cor de marca + 1 acento,
+   total como número mais visível, validade junto do preço, condições e assinaturas.
+   PDF gerado nativamente (sem CDN/biblioteca): arquivo real pra baixar/compartilhar. */
+const pdfTxt=s=>String(s??"").replace(/—/g,"-").replace(/–/g,"-").replace(/[“”]/g,'"').replace(/’/g,"'")
+  .replace(/\\/g,"\\\\").replace(/\(/g,"\\(").replace(/\)/g,"\\)");
+function pdfWrap(texto,max){
+  const palavras=String(texto??"").split(/\s+/).filter(Boolean),linhas=[];let atual="";
+  for(const palavra of palavras){
+    if((atual+" "+palavra).trim().length>max&&atual){linhas.push(atual);atual=palavra}
+    else atual=(atual+" "+palavra).trim();
+  }
+  if(atual)linhas.push(atual);return linhas.length?linhas:[""];
+}
+function gerarPdfOrcamento(o){
+  const c=cliente(o.clienteId),e=equip(o.equipamentoId),cfg=state.config;
+  const subtotal=o.itens.reduce((s,i)=>s+i.qtd*i.valorCent,0),total=totalOrc(o);
+  const expira=expiraEm(o);
+  const ops=[];
+  const cor=(r,g,b)=>ops.push(`${r} ${g} ${b} rg`);
+  const rect=(x,y,w,h)=>ops.push(`${x} ${y} ${w} ${h} re f`);
+  const linha=(x1,y1,x2,y2,w=.7)=>ops.push(`${w} w ${x1} ${y1} m ${x2} ${y2} l S`);
+  const txt=(t,x,y,size=10,bold=false,rgb=[.09,.13,.18],align="left")=>{
+    const largura=String(t).length*size*(bold?.56:.52);
+    const xx=align==="right"?x-largura:align==="center"?x-largura/2:x;
+    ops.push(`BT /${bold?"F2":"F1"} ${size} Tf ${rgb[0]} ${rgb[1]} ${rgb[2]} rg ${xx.toFixed(1)} ${y} Td (${pdfTxt(t)}) Tj ET`);
+  };
+  const navy=[.04,.10,.16],menta=[.07,.62,.45],cinza=[.38,.45,.52],claro=[.95,.97,.97],borda=[.82,.87,.89];
+  // topo seco: faixa fina + marca / número
+  cor(...navy);rect(0,836,595,6);cor(...menta);rect(0,832,150,4);
+  txt(cfg.empresa.toUpperCase(),48,792,11,true,navy);
+  txt(`${cfg.cidade}  ·  WhatsApp ${fmtFone(cfg.whatsEmpresa)}`,48,776,9,false,cinza);
+  txt("ORÇAMENTO",547,792,11,true,menta,"right");
+  txt(`ORC-${o.numero} · versão ${o.versao}`,547,776,9,false,cinza,"right");
+  cor(...borda);ops.push(`${borda.join(" ")} RG`);linha(48,758,547,758,.8);
+  txt("Proposta de serviço",48,718,27,true,navy);
+  txt(o.servico,48,696,12,false,cinza);
+  // preparado para + meta
+  txt("PREPARADO PARA",48,662,8,true,menta);
+  txt(c?.nome||"Cliente",48,644,13,true,navy);
+  pdfWrap(c?.endereco||"",48).slice(0,2).forEach((l,i)=>txt(l,48,628-i*13,9,false,cinza));
+  txt(fmtFone(c?.fone),48,600,9,false,cinza);
+  cor(...claro);rect(382,590,165,82);
+  txt("Emissão",398,652,8,true,cinza);txt(fmtData(o.criadoEm),531,652,9,true,navy,"right");
+  txt("Validade",398,632,8,true,cinza);txt(expira?fmtData(expira):o.validadeDias+" dias",531,632,9,true,navy,"right");
+  txt("Garantia",398,612,8,true,cinza);txt(o.garantiaDias+" dias",531,612,9,true,navy,"right");
+  if(e){txt("EQUIPAMENTO",48,566,8,true,menta);txt(e.descricao+(e.local?` · ${e.local}`:""),48,550,10,false,navy)}
+  let y=522;
+  if(o.descricao){pdfWrap(o.descricao,92).slice(0,2).forEach(l=>{txt(l,48,y,9.5,false,cinza);y-=14});y-=22}
+  // tabela
+  cor(...navy);rect(48,y-6,499,28);
+  txt("DESCRIÇÃO",62,y+4,8,true,[1,1,1]);txt("QTD",392,y+4,8,true,[1,1,1],"right");
+  txt("VALOR",462,y+4,8,true,[1,1,1],"right");txt("TOTAL",533,y+4,8,true,[1,1,1],"right");
+  y-=28;
+  o.itens.forEach((item,idx)=>{
+    const linhas=pdfWrap(item.desc,54).slice(0,2),altura=Math.max(30,linhas.length*13+14);
+    if(idx%2===0){cor(.985,.99,.99);rect(48,y-altura+8,499,altura)}
+    linhas.forEach((l,i)=>txt(l,62,y-8-i*13,10,false,navy));
+    txt(String(item.qtd),392,y-8,10,false,navy,"right");
+    txt(brl(item.valorCent),462,y-8,10,false,navy,"right");
+    txt(brl(item.qtd*item.valorCent),533,y-8,10,true,navy,"right");
+    y-=altura;cor(...borda);ops.push(`${borda.join(" ")} RG`);linha(48,y+8,547,y+8,.6);
+  });
+  y-=16;
+  txt("Subtotal",462,y,10,false,cinza,"right");txt(brl(subtotal),533,y,10,false,navy,"right");y-=18;
+  if(o.descontoCent){txt("Desconto",462,y,10,false,cinza,"right");txt("- "+brl(o.descontoCent),533,y,10,false,menta,"right");y-=18}
+  cor(...navy);rect(342,y-34,205,46);
+  txt("TOTAL",360,y-8,8,true,[.62,.90,.78]);txt(brl(total),533,y-10,17,true,[1,1,1],"right");
+  y-=78;
+  txt("CONDIÇÕES",48,y,8,true,menta);y-=18;
+  const condicoes=[
+    expira?`Proposta válida até ${fmtData(expira)}.`:`Proposta válida por ${o.validadeDias} dias após o envio.`,
+    `Garantia de ${o.garantiaDias} dias sobre o serviço executado.`,
+    "Pagamento combinado com a empresa. Nada é cobrado na aprovação.",
+    "A aprovação confirma o serviço e o valor descritos acima."
+  ];
+  condicoes.forEach(cond=>{txt("-",50,y,10,true,menta);txt(cond,64,y,9.5,false,cinza);y-=16});
+  y-=28;
+  cor(...borda);ops.push(`${borda.join(" ")} RG`);
+  linha(48,y,258,y,.8);linha(337,y,547,y,.8);
+  txt(cfg.empresa,48,y-16,9,true,navy);txt(c?.nome||"Cliente",337,y-16,9,true,navy);
+  txt("Empresa",48,y-29,8,false,cinza);txt("Cliente / aprovação",337,y-29,8,false,cinza);
+  cor(...borda);ops.push(`${borda.join(" ")} RG`);linha(48,52,547,52,.7);
+  txt(`${cfg.empresa} · ${cfg.cidade} · WhatsApp ${fmtFone(cfg.whatsEmpresa)}`,48,38,8,false,cinza);
+  txt("Página 1 de 1",547,38,8,false,cinza,"right");
+  const conteudo=ops.join("\n");
+  const objetos=[
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>",
+    `<< /Length ${conteudo.length} >>\nstream\n${conteudo}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+  ];
+  let pdf="%PDF-1.4\n";const offsets=[];
+  objetos.forEach((obj,i)=>{offsets.push(pdf.length);pdf+=`${i+1} 0 obj\n${obj}\nendobj\n`});
+  const xref=pdf.length;
+  pdf+=`xref\n0 ${objetos.length+1}\n0000000000 65535 f \n`;
+  offsets.forEach(off=>pdf+=String(off).padStart(10,"0")+" 00000 n \n");
+  pdf+=`trailer\n<< /Size ${objetos.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  const bytes=new Uint8Array(pdf.length);
+  for(let i=0;i<pdf.length;i++)bytes[i]=pdf.charCodeAt(i)&255;
+  return new Blob([bytes],{type:"application/pdf"});
+}
+const nomePdfOrc=o=>`orcamento-ORC-${o.numero}-${norm(cliente(o.clienteId)?.nome||"cliente").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")}.pdf`;
+function baixarBlob(blob,nome){
+  const url=URL.createObjectURL(blob),a=document.createElement("a");
+  a.href=url;a.download=nome;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),4000);
+}
+function baixarPdfOrcamento(o){
+  baixarBlob(gerarPdfOrcamento(o),nomePdfOrc(o));
+  registrar(o,"PDF do orçamento baixado");save();
+  toast(`PDF do ORC-${o.numero} baixado.`);
+}
+async function compartilharPdfWhatsApp(o){
+  const c=cliente(o.clienteId),blob=gerarPdfOrcamento(o),nome=nomePdfOrc(o);
+  const texto=`Olá, ${c?.nome||""}! Aqui é da ${state.config.empresa}. Segue o orçamento ORC-${o.numero} (${o.servico}) em PDF, no valor de ${brl(totalOrc(o))}.`;
+  const arquivo=new File([blob],nome,{type:"application/pdf"});
+  if(navigator.canShare&&navigator.canShare({files:[arquivo]})){
+    try{await navigator.share({files:[arquivo],title:`Orçamento ORC-${o.numero}`,text:texto});
+      registrar(o,"PDF compartilhado pelo menu do aparelho");save();
+      toast("PDF compartilhado. Se enviou pro cliente, marque como enviado.");
+      return;
+    }catch(e){if(e&&e.name==="AbortError")return}
+  }
+  baixarBlob(blob,nome);
+  registrar(o,"PDF baixado para anexar no WhatsApp");save();
+  window.open(waLink(c?.fone,texto+" Vou anexar o PDF aqui na conversa."),"_blank","noopener");
+  toast("PDF baixado e WhatsApp aberto: anexe o arquivo baixado na conversa. Depois marque como enviado.");
+}
+
 function screenOrcamento(id){
   const o=orcById(id);
   if(!o)return shell(`<div class="empty card"><h1>Orçamento não encontrado</h1>
@@ -682,9 +815,15 @@ function screenOrcamento(id){
       <div class="link-box"><input id="link-publico" readonly value="${esc(linkPublico(o))}" aria-label="Link de aprovação">
         <button class="btn ghost" id="copiar-link">Copiar link</button></div>
       <div class="row">
-        <a class="btn" id="enviar-wa" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgWa))}">Enviar no WhatsApp do cliente</a>
+        <button class="btn" id="pdf-whatsapp">Compartilhar PDF no WhatsApp</button>
+        <button class="btn ghost" id="pdf-baixar">Baixar PDF</button>
+        <button class="btn ghost" id="pdf-ver">Ver PDF</button>
+      </div>
+      <div class="row">
+        <a class="btn soft" id="enviar-wa" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgWa))}">Enviar link de aprovação no WhatsApp</a>
         <a class="btn ghost" href="#/o/${o.token}?preview=1" target="_blank" rel="noopener">Prévia do cliente (só leitura)</a>
       </div>
+      <p class="faint small">PDF A4 com itens, total, validade, garantia e assinaturas. No celular, compartilhar abre o menu do aparelho pra mandar o arquivo no WhatsApp; no computador, baixa o PDF e abre a conversa pra anexar.</p>
       <div class="row">
         ${["rascunho","alteracao","recusado"].includes(o.status)||orcExpirado(o)
           ?`<button class="btn soft" id="marcar-enviado">Marcar como enviado</button>`:""}
@@ -717,6 +856,12 @@ function ligarOrcamento(id){
     toast(o.status==="rascunho"?"Link copiado. Ainda é rascunho: marque como enviado depois de mandar."
       :"Link copiado.");
   });
+  $("#pdf-baixar")?.addEventListener("click",()=>baixarPdfOrcamento(o));
+  $("#pdf-ver")?.addEventListener("click",()=>{
+    const url=URL.createObjectURL(gerarPdfOrcamento(o));
+    window.open(url,"_blank","noopener");setTimeout(()=>URL.revokeObjectURL(url),60000);
+  });
+  $("#pdf-whatsapp")?.addEventListener("click",()=>compartilharPdfWhatsApp(o));
   $("#enviar-wa")?.addEventListener("click",()=>{
     toast("WhatsApp aberto com a mensagem pronta. Depois de enviar lá, volte e toque em “Marcar como enviado”.");
   });
@@ -802,7 +947,8 @@ function screenPublica(tokenUrl,preview=false){
       ${o.descricao?`<p class="muted">${esc(o.descricao)}</p>`:""}
       ${itensHtml(o)}
       <p class="faint small">${expira?`Proposta válida até ${fmtData(expira)}.`:""} Pagamento combinado com a empresa${o.status==="aprovado"&&cfg.pix?` · Pix: ${esc(cfg.pix)}`:""}.</p>
-      ${cfg.whatsEmpresa?`<div class="row"><a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(waLink(cfg.whatsEmpresa,`Olá! Sobre o orçamento ORC-${o.numero}…`))}">Falar com a empresa no WhatsApp</a></div>`:""}
+      <div class="row"><button class="btn ghost sm" id="pub-pdf">Baixar orçamento em PDF</button>
+      ${cfg.whatsEmpresa?`<a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(waLink(cfg.whatsEmpresa,`Olá! Sobre o orçamento ORC-${o.numero}…`))}">Falar com a empresa no WhatsApp</a>`:""}</div>
     </section>
     ${decidido?`<div class="notice ${o.status==="aprovado"?"ok":"info"}">
       ${o.status==="aprovado"?"Você aprovou este orçamento. A empresa vai agendar a visita e te chamar no WhatsApp."
@@ -820,7 +966,9 @@ function screenPublica(tokenUrl,preview=false){
   </div>`:""}`;
 }
 function ligarPublica(tokenUrl,preview=false){
-  const o=state.orcamentos.find(x=>x.token===tokenUrl);if(!o||preview)return;
+  const o=state.orcamentos.find(x=>x.token===tokenUrl);if(!o)return;
+  $("#pub-pdf")?.addEventListener("click",()=>baixarPdfOrcamento(o));
+  if(preview)return;
   if(o.status==="enviado"&&!orcExpirado(o)){o.status="visualizado";registrar(o,"Cliente visualizou a proposta");save()}
   const aindaPode=()=>{if(!aguardandoOrc(o)){toast(orcExpirado(o)?"Esta proposta expirou.":"Esta proposta não está aguardando resposta.");render();return false}return true};
   $("#pub-aprovar")?.addEventListener("click",async()=>{

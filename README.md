@@ -45,6 +45,17 @@ aparece inválido. Link externo real entra com o backend.
   (não inventado), agenda com semanas anterior/próxima e atrasadas,
   rota desconhecida mostra 404, moeda com teto anti-erro de digitação.
 
+## PDF do orçamento
+
+No detalhe do orçamento: **Compartilhar PDF no WhatsApp**, **Baixar PDF**
+e **Ver PDF** (na página do cliente também dá pra baixar). PDF A4 seco e
+elegante, gerado no aparelho sem biblioteca externa: marca, cliente,
+equipamento, itens, subtotal/desconto, total em destaque, validade,
+garantia, condições e assinaturas. No celular, compartilhar usa o menu
+do aparelho (`navigator.share` com arquivo) pra mandar o PDF no WhatsApp;
+sem suporte (ex.: computador), baixa o arquivo e abre a conversa do
+cliente pra anexar. Compartilhar/baixar **não** marca como enviado.
+
 ## Limites honestos
 
 Protótipo: sem login, banco/SQL, host, nota fiscal ou WhatsApp API.
@@ -62,4 +73,5 @@ envia → marcar enviado → preview só leitura → aprovar → OS aberta;
 expirado; conflito por intervalo; comprovante bloqueado; campo
 travado; reabrir; estorno) e confere overflow em
 1440/1024/800/700/640/360 × claro/escuro × 7 rotas.
-Resultado v4: **114 checks, 0 falhas**. Prints `v6-*` em `screenshots/`.
+Resultado v4: **114 checks, 0 falhas** (+ checks de PDF: botões, arquivo
+`%PDF` gerado e fallback de compartilhamento). Prints `v6-*` em `screenshots/`.
