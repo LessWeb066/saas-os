@@ -1575,23 +1575,66 @@ function baixarPdfOrcamento(o){
   registrar(o,"PDF do orçamento baixado");save();
   toast(`PDF do ORC-${o.numero} baixado.`);
 }
+function navegadorInternoNome(ua){
+  const s=String(ua==null?(navigator.userAgent||""):ua);
+  if(/WhatsApp/i.test(s))return "WhatsApp";
+  if(/Instagram/i.test(s))return "Instagram";
+  if(/FBAN|FBAV|FB_IAB|FBIOS|FB4A/i.test(s))return "Facebook";
+  return null;
+}
+function modalCompartilharPdfIndisponivel(o,blob,nome){
+  // Sem Web Share de arquivos (navegador interno do WhatsApp/Instagram/
+  // Facebook, Samsung Internet etc.) baixar via blob abre o visualizador
+  // de PDF em vez de compartilhar — por isso aqui NÃO baixa nem abre
+  // janela sozinho: explica e deixa a pessoa escolher.
+  const interno=navegadorInternoNome();
+  const texto=(interno?`Você está no navegador interno do ${interno}. `:"")
+    +"Este navegador não deixa compartilhar arquivo direto. Abra o site no Chrome pra mandar o PDF no WhatsApp, ou baixe aqui e anexe na conversa.";
+  const box=abrirModal(`
+    <h2>Não dá pra compartilhar daqui</h2>
+    <p class="muted">${esc(texto)}</p>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn ghost" data-act="voltar">Voltar</button>
+      <button class="btn ghost" data-act="copiar">Copiar link do site</button>
+      <button class="btn" data-act="baixar">Baixar PDF</button>
+    </div>`);
+  $("[data-act=voltar]",box).onclick=()=>fecharModal();
+  $("[data-act=baixar]",box).onclick=()=>{
+    baixarBlob(blob,nome);
+    registrar(o,"PDF baixado para anexar no WhatsApp");save();
+    fecharModal();
+    toast("PDF baixado, anexe no WhatsApp. Depois marque como enviado.");
+  };
+  $("[data-act=copiar]",box).onclick=async()=>{
+    const link=location.href;
+    try{await navigator.clipboard.writeText(link)}
+    catch(e){
+      const ta=document.createElement("textarea");ta.value=link;
+      ta.style.position="fixed";ta.style.opacity="0";
+      document.body.appendChild(ta);ta.select();
+      try{document.execCommand("copy")}catch(_){/* sem clipboard: avisa abaixo */}
+      ta.remove();
+    }
+    toast("Link copiado. Cole no Chrome, entre na conta e toque em Compartilhar PDF no WhatsApp.");
+  };
+}
 async function compartilharPdfWhatsApp(o){
   const blob=gerarPdfOrcamento(o),nome=nomePdfOrc(o);
   const arquivo=new File([blob],nome,{type:"application/pdf"});
   // Só o arquivo, sem text/title: com texto junto o WhatsApp manda uma
   // mensagem separada antes do PDF (foi a reclamação). Nada de e-mail aqui.
-  if(navigator.canShare&&navigator.canShare({files:[arquivo]})){
+  let podeCompartilhar=false;
+  try{podeCompartilhar=!!(navigator.share&&navigator.canShare&&navigator.canShare({files:[arquivo]}))}catch(e){podeCompartilhar=false}
+  if(podeCompartilhar){
     try{await navigator.share({files:[arquivo]});
       registrar(o,"PDF compartilhado pelo menu do aparelho");save();
       toast("PDF compartilhado. Se enviou pro cliente, marque como enviado.");
       return;
     }catch(e){if(e&&e.name==="AbortError")return}
   }
-  // Sem share de arquivo (computador): baixa e a pessoa anexa. Nunca abrir
-  // wa.me com texto neste fluxo.
-  baixarBlob(blob,nome);
-  registrar(o,"PDF baixado para anexar no WhatsApp");save();
-  toast("PDF baixado, anexe no WhatsApp. Depois marque como enviado.");
+  // Sem share de arquivo ou share falhou: modal explicando, sem abrir
+  // visualização do PDF nem wa.me com texto neste fluxo.
+  modalCompartilharPdfIndisponivel(o,blob,nome);
 }
 
 function screenOrcamento(id){
@@ -1636,7 +1679,7 @@ function screenOrcamento(id){
         <a class="btn soft" id="enviar-wa" target="_blank" rel="noopener" href="${esc(waLink(c?.fone,msgWa))}">Enviar link de aprovação no WhatsApp</a>
         ${o.token?`<a class="btn ghost" href="#/o/${o.token}?preview=1" target="_blank" rel="noopener">Prévia do cliente (só leitura)</a>`:""}
       </div>
-      <p class="faint small">PDF A4 com itens, total, validade, garantia e assinaturas. Compartilhar manda só o arquivo PDF, sem texto junto: no celular abre o menu do aparelho pra escolher o WhatsApp; no computador baixa o PDF pra você anexar na conversa.</p>
+      <p class="faint small">PDF A4 com itens, total, validade, garantia e assinaturas. Compartilhar manda só o arquivo PDF, sem texto junto: no Chrome do celular abre o menu do aparelho pra escolher o WhatsApp. No navegador interno do WhatsApp/Instagram não dá pra compartilhar arquivo — abra o site no Chrome.</p>
       <div class="row">
         ${["rascunho","alteracao","recusado"].includes(o.status)||orcExpirado(o)
           ?`<button class="btn soft" id="marcar-enviado">Marcar como enviado</button>`:""}
