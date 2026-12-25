@@ -391,6 +391,17 @@ h1:focus{outline:none}
 .auth-card input{min-height:48px}
 .auth-btn{width:100%;min-height:52px;font-size:16px}
 .auth-rodape{line-height:1.45}
+.auth-link{background:none;border:0;color:var(--accent-strong,var(--text));font-weight:600;
+  min-height:44px;padding:6px 4px;text-decoration:underline;cursor:pointer;align-self:center}
+.auth-check{display:flex;gap:10px;align-items:flex-start;min-height:44px;cursor:pointer;
+  font-size:14.5px;line-height:1.45}
+.auth-check input{width:22px;height:22px;min-height:22px;flex-shrink:0;margin-top:1px}
+.legal-wrap{align-items:start}
+.legal-card{width:min(760px,100%)}
+.legal-texto{display:flex;flex-direction:column;gap:10px;line-height:1.55;font-size:15px}
+.legal-texto h2{font-size:17px;margin-top:10px}
+.legal-texto p{color:var(--muted)}
+.legal-texto b{color:var(--text)}
 .user-meta{min-width:0}
 .user-meta b,.user-meta div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sair-btn{width:100%;margin-top:8px}

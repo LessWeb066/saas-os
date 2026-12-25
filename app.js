@@ -82,6 +82,7 @@ const SERVICOS=Object.keys(CHECKLISTS);
 const LS_BASE="climasul-os-v3";
 let lsChave=null; /* null = sem empresa ativa: nada é salvo */
 let usuario=null,sessao=null,authPronto=false,authModo="entrar",authAviso=null;
+let recuperacaoToken=null; /* token do link "esqueci minha senha": só em memória, nunca salvo */
 let stateEmpresaId=null,syncEmpresaId=null,limpouSeed=false,avisoDados=null;
 let syncSnapshot=new Map(),syncTimer=null,syncRodando=false,syncPendente=false;
 let syncEstado="",syncErroMsg="",avisouSyncErro=false;
@@ -2755,7 +2756,7 @@ function screenConfig(){
     <p class="muted small">Exporte quando quiser, sem pedir permissão. CSV é o resumo das ordens (abre no Excel); JSON é a cópia completa dos dados, sem os tokens dos links.</p>
     <div class="row">
       <button class="btn ghost" id="exportar-csv">Exportar planilha (CSV)</button>
-      <button class="btn ghost" id="exportar-json">Exportar tudo (JSON)</button>
+      <button class="btn ghost" id="exportar-json">Exportar meus dados (JSON)</button>
     </div>
   </section>
   ${empresaVazia()?`<section class="card stack"><h2>Conhecer o sistema</h2>
@@ -2764,13 +2765,19 @@ function screenConfig(){
     empresa de teste, porque apagar depois é manual.</p>
     <div><button class="btn ghost" id="carregar-exemplo" type="button">Carregar dados de exemplo</button></div>
   </section>`:""}
+  <section class="card stack"><h2>Termos e privacidade</h2>
+    <p class="muted small">O que o sistema coleta, onde fica e como pedir acesso ou exclusão dos dados.</p>
+    <div class="row">
+      <a class="btn ghost" href="#/termos">Termos de Uso</a>
+      <a class="btn ghost" href="#/privacidade">Privacidade e LGPD</a>
+    </div>
+  </section>
   <section class="card stack"><h2>Plano</h2>
     <p class="muted">Hipótese de piloto (ainda não vendido nem cobrado): <b>R$ 49,90/mês</b>, dono + até 3 técnicos, ordens sem teto, teste de 14 dias.
     Preço só vira decisão depois de validar com donos de empresa de verdade.</p>
     <p class="faint small">Login, empresa e dados são reais: ficam no banco com isolamento entre
     empresas, e este aparelho guarda só uma cópia pra funcionar sem internet.
-    O link de aprovação do cliente ainda só abre neste aparelho (função de servidor pendente);
-    o PDF no WhatsApp funciona em qualquer aparelho.</p>
+    O link de aprovação do cliente abre em qualquer aparelho, sem login.</p>
   </section>`,"config");
 }
 function baixar(nome,conteudo,tipo){
@@ -2798,8 +2805,13 @@ function ligarConfig(){
   $("#exportar-json")?.addEventListener("click",()=>{
     const copia=JSON.parse(JSON.stringify(state));
     copia.orcamentos.forEach(o=>{o.token="removido-na-exportacao";o._tokenHash=null});
-    baixar("climasul-os-export.json",JSON.stringify(copia,null,2),"application/json");
-    toast("Exportação JSON gerada.");
+    const pacote={exportado_em:new Date().toISOString(),
+      empresa:usuario?.empresaNome||state.config.empresa,
+      aviso:"Cópia dos dados da sua empresa gerada neste aparelho. Tokens dos links de aprovação foram removidos por segurança. Pagamentos/financeiro estão dentro de cada ordem de serviço.",
+      dados:copia};
+    baixar("climasul-os-meus-dados-"+hojeISO()+".json",
+      JSON.stringify(pacote,null,2),"application/json");
+    toast("Exportação gerada: clientes, orçamentos, ordens e financeiro.");
   });
   $("#exportar-csv")?.addEventListener("click",()=>{
     const linhas=[["OS","Cliente","WhatsApp","Serviço","Status","Valor","Recebido","Saldo","Vencimento"]];
@@ -2865,14 +2877,14 @@ function agendarRefresh(){
 }
 async function sbFetch(caminho,opcoes={},tentarRefresh=true){
   const headers={apikey:SB.SUPABASE_ANON_KEY,
-    Authorization:"Bearer "+(sessao?.access_token||SB.SUPABASE_ANON_KEY),
+    Authorization:"Bearer "+(opcoes.token||sessao?.access_token||SB.SUPABASE_ANON_KEY),
     ...(opcoes.headers||{})};
   if(opcoes.body!==undefined)headers["Content-Type"]="application/json";
   if(opcoes.contentType)headers["Content-Type"]=opcoes.contentType;
   const r=await fetch(SB.SUPABASE_URL+caminho,{method:opcoes.method||"GET",headers,
     body:opcoes.bodyRaw!==undefined?opcoes.bodyRaw
       :opcoes.body!==undefined?JSON.stringify(opcoes.body):undefined});
-  if(r.status===401&&tentarRefresh&&sessao?.refresh_token&&!caminho.startsWith("/auth/v1/token")){
+  if(r.status===401&&tentarRefresh&&!opcoes.token&&sessao?.refresh_token&&!caminho.startsWith("/auth/v1/token")){
     if(await renovarSessao())return sbFetch(caminho,opcoes,false);
   }
   const texto=await r.text();
@@ -2895,6 +2907,8 @@ function mensagemErroAuth(status,dados){
   if(m.includes("already registered")||m.includes("already been registered"))return"Esse e-mail já tem conta. Toque em Entrar.";
   if(m.includes("email not confirmed"))return"Confirme seu e-mail pelo link que enviamos e depois entre.";
   if(m.includes("password"))return"Senha fraca demais. Use pelo menos 8 caracteres, misturando letras e números.";
+  if(m.includes("expired")||m.includes("otp_expired"))return"Esse link venceu ou já foi usado. Peça um novo em \u201cEsqueci minha senha\u201d.";
+  if(m.includes("same password")||m.includes("different from the old"))return"A nova senha precisa ser diferente da antiga.";
   if(m.includes("invalid email")||m.includes("unable to validate email"))return"E-mail inválido. Confira o endereço digitado.";
   return"Não consegui concluir agora. Confira os dados e tente de novo.";
 }
@@ -2942,7 +2956,7 @@ async function sair(){
   if(syncTimer){clearTimeout(syncTimer);syncTimer=null}
   try{await sincronizarAgora()}catch(_){ }
   try{if(sessao)await sbFetch("/auth/v1/logout",{method:"POST"},false)}catch(_){ }
-  limparSessao();authModo="entrar";authAviso=null;
+  limparSessao();recuperacaoToken=null;authModo="entrar";authAviso=null;
   if(location.hash&&location.hash!=="#/hoje")location.hash="#/hoje";
   render();toast("Você saiu. Até logo!");
 }
@@ -2960,10 +2974,15 @@ function bloqueadoAte(){
 }
 function screenLogin(){
   const modo=authModo;
-  const titulo=modo==="cadastro"?"Criar sua conta":modo==="empresa"?"Falta o nome da empresa":"Entrar";
+  const titulo=modo==="cadastro"?"Criar sua conta":modo==="empresa"?"Falta o nome da empresa"
+    :modo==="recuperar"?"Esqueci minha senha":modo==="nova-senha"?"Definir nova senha":"Entrar";
   const sub=modo==="cadastro"?"Sua empresa, seus orçamentos e ordens num lugar só."
     :modo==="empresa"?"Conta criada. Como se chama sua empresa?"
+    :modo==="recuperar"?"Informe o e-mail da conta que enviamos um link pra você criar uma senha nova."
+    :modo==="nova-senha"?"Escolha uma senha nova pra sua conta. Depois é só entrar com ela."
     :"Entre pra ver orçamentos, ordens e retornos da sua empresa.";
+  const rotuloBtn=modo==="cadastro"?"Criar conta e entrar":modo==="empresa"?"Salvar e entrar"
+    :modo==="recuperar"?"Enviar link de recuperação":modo==="nova-senha"?"Salvar nova senha":"Entrar";
   return `<div class="auth-wrap">
   <button class="icon-btn auth-tema" id="btn-tema" aria-label="Alternar tema claro/escuro" aria-pressed="${temaAtual()==="dark"}">${temaAtual()==="dark"?icons.sol:icons.lua}</button>
   <main class="auth-card card">
@@ -2972,28 +2991,48 @@ function screenLogin(){
     <h1>${titulo}</h1><p class="muted">${sub}</p>
     ${!sbConfigurado()?`<div class="notice warn" role="alert">Login ainda não configurado neste aparelho. Avise o suporte.</div>`:""}
     ${authAviso?`<div class="notice ok" role="status">${esc(authAviso)}</div>`:""}
-    ${modo!=="empresa"?`<div class="auth-tabs" role="tablist" aria-label="Entrar ou criar conta">
+    ${modo==="entrar"||modo==="cadastro"?`<div class="auth-tabs" role="tablist" aria-label="Entrar ou criar conta">
       <button type="button" role="tab" aria-selected="${modo==="entrar"}" class="${modo==="entrar"?"active":""}" data-modo="entrar">Entrar</button>
       <button type="button" role="tab" aria-selected="${modo==="cadastro"}" class="${modo==="cadastro"?"active":""}" data-modo="cadastro">Criar conta</button>
     </div>`:""}
     <form id="form-auth" class="stack" novalidate>
-      ${modo!=="entrar"?`<div class="field"><label for="auth-empresa">Nome da empresa</label>
+      ${modo==="cadastro"||modo==="empresa"?`<div class="field"><label for="auth-empresa">Nome da empresa</label>
         <input id="auth-empresa" autocomplete="organization" placeholder="Ex.: ClimaSul Refrigeração" required></div>`:""}
-      ${modo!=="empresa"?`<div class="field"><label for="auth-email">E-mail</label>
-        <input id="auth-email" type="email" autocomplete="email" inputmode="email" placeholder="voce@empresa.com.br" required></div>
-      <div class="field"><label for="auth-senha">Senha</label>
+      ${modo==="entrar"||modo==="cadastro"||modo==="recuperar"?`<div class="field"><label for="auth-email">E-mail</label>
+        <input id="auth-email" type="email" autocomplete="email" inputmode="email" placeholder="voce@empresa.com.br" required></div>`:""}
+      ${modo==="entrar"||modo==="cadastro"?`<div class="field"><label for="auth-senha">Senha</label>
         <input id="auth-senha" type="password" autocomplete="${modo==="cadastro"?"new-password":"current-password"}" placeholder="${modo==="cadastro"?"Pelo menos 8 caracteres":"Sua senha"}" required>
         ${modo==="cadastro"?`<span class="hint">Pelo menos 8 caracteres, com letras e números.</span>`:""}</div>`:""}
+      ${modo==="nova-senha"?`<div class="field"><label for="auth-senha">Nova senha</label>
+        <input id="auth-senha" type="password" autocomplete="new-password" placeholder="Pelo menos 8 caracteres" required>
+        <span class="hint">Pelo menos 8 caracteres, com letras e números.</span></div>
+      <div class="field"><label for="auth-senha2">Repita a nova senha</label>
+        <input id="auth-senha2" type="password" autocomplete="new-password" placeholder="A mesma senha de novo" required></div>`:""}
+      ${modo==="cadastro"?`<label class="auth-check" for="auth-aceite">
+        <input type="checkbox" id="auth-aceite">
+        <span>Li e aceito os <a href="#/termos" target="_blank" rel="noopener">Termos de Uso</a> e a
+        <a href="#/privacidade" target="_blank" rel="noopener">Privacidade e LGPD</a>.</span></label>`:""}
       <span class="error" id="auth-erro" role="alert" hidden></span>
-      <button class="btn auth-btn" id="auth-submit" type="submit">${modo==="cadastro"?"Criar conta e entrar":modo==="empresa"?"Salvar e entrar":"Entrar"}</button>
+      <button class="btn auth-btn" id="auth-submit" type="submit">${rotuloBtn}</button>
+      ${modo==="entrar"?`<button type="button" class="auth-link" id="auth-esqueci">Esqueci minha senha</button>`:""}
+      ${modo==="recuperar"||modo==="nova-senha"?`<button type="button" class="auth-link" id="auth-voltar">Voltar pra entrar</button>`:""}
     </form>
     <p class="faint small auth-rodape">Sua senha fica guardada com hash no provedor de login — a gente nunca vê sua senha.
-    Cada empresa só enxerga os próprios dados.</p>
+    Cada empresa só enxerga os próprios dados.<br>
+    <a href="#/termos">Termos de Uso</a> · <a href="#/privacidade">Privacidade e LGPD</a></p>
   </main></div>`;
 }
 function ligarLogin(){
   $("#btn-tema")?.addEventListener("click",alternarTema);
   $$("[data-modo]").forEach(b=>b.onclick=()=>{authModo=b.dataset.modo;authAviso=null;render()});
+  $("#auth-esqueci")?.addEventListener("click",()=>{
+    const emailAtual=$("#auth-email")?.value.trim()||"";
+    authModo="recuperar";authAviso=null;render();
+    if(emailAtual&&$("#auth-email"))$("#auth-email").value=emailAtual;
+    $("#auth-email")?.focus()});
+  $("#auth-voltar")?.addEventListener("click",()=>{
+    recuperacaoToken=null;authModo="entrar";authAviso=null;
+    if(location.hash!=="#/hoje")location.hash="#/hoje";render()});
   const form=$("#form-auth");if(!form)return;
   const erroEl=$("#auth-erro"),btn=$("#auth-submit");
   const mostrarErro=m=>{erroEl.textContent=m;erroEl.hidden=false};
@@ -3014,14 +3053,44 @@ function ligarLogin(){
     const empresa=$("#auth-empresa")?.value.trim()||"";
     const email=$("#auth-email")?.value.trim().toLowerCase()||"";
     const senha=$("#auth-senha")?.value||"";
-    if(authModo!=="entrar"&&empresa.length<2){mostrarErro("Informe o nome da empresa.");$("#auth-empresa")?.focus();return}
-    if(authModo!=="empresa"){
-      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){mostrarErro("E-mail inválido. Confira o endereço digitado.");$("#auth-email")?.focus();return}
-      if(authModo==="cadastro"&&senha.length<8){mostrarErro("Senha curta demais. Use pelo menos 8 caracteres.");$("#auth-senha")?.focus();return}
-      if(!senha){mostrarErro("Informe sua senha.");$("#auth-senha")?.focus();return}
-    }
+    const senha2=$("#auth-senha2")?.value||"";
+    if((authModo==="cadastro"||authModo==="empresa")&&empresa.length<2){
+      mostrarErro("Informe o nome da empresa.");$("#auth-empresa")?.focus();return}
+    if(authModo!=="empresa"&&authModo!=="nova-senha"&&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){
+      mostrarErro("E-mail inválido. Confira o endereço digitado.");$("#auth-email")?.focus();return}
+    if(authModo==="cadastro"&&!$("#auth-aceite")?.checked){
+      mostrarErro("Pra criar a conta, aceite os Termos de Uso e a Privacidade.");
+      $("#auth-aceite")?.focus();return}
+    if((authModo==="cadastro"||authModo==="nova-senha")&&senha.length<8){
+      mostrarErro("Senha curta demais. Use pelo menos 8 caracteres.");$("#auth-senha")?.focus();return}
+    if(authModo==="nova-senha"&&senha!==senha2){
+      mostrarErro("As senhas não são iguais. Confira e tente de novo.");$("#auth-senha2")?.focus();return}
+    if(authModo!=="empresa"&&authModo!=="recuperar"&&!senha){
+      mostrarErro("Informe sua senha.");$("#auth-senha")?.focus();return}
     btn.disabled=true;btn.textContent="Aguarde…";
     try{
+      if(authModo==="recuperar"){
+        /* mensagem genérica sempre: não confirma se o e-mail tem conta */
+        const volta=location.origin+location.pathname;
+        try{await sbFetch("/auth/v1/recover?redirect_to="+encodeURIComponent(volta),
+          {method:"POST",body:{email}},false)}catch(_){
+          mostrarErro("Sem conexão ou servidor indisponível. Confira sua internet e tente de novo.");return}
+        registrarFalha();
+        authModo="entrar";
+        authAviso="Se esse e-mail tiver conta aqui, enviamos um link pra criar uma senha nova. Confira a caixa de entrada e o spam.";
+        render();return;
+      }
+      if(authModo==="nova-senha"){
+        if(!recuperacaoToken){mostrarErro("Esse link de recuperação não vale mais. Peça um novo em \u201cEsqueci minha senha\u201d.");return}
+        const r=await sbFetch("/auth/v1/user",
+          {method:"PUT",token:recuperacaoToken,body:{password:senha}},false);
+        if(!r.ok){registrarFalha();mostrarErro(mensagemErroAuth(r.status,r.dados));return}
+        recuperacaoToken=null;authModo="entrar";
+        authAviso="Senha alterada! Entre com a senha nova.";
+        if(location.hash!=="#/hoje")location.hash="#/hoje";
+        render();return;
+      }
       if(authModo==="empresa"){
         if(await garantirEmpresa(empresa)){authModo="entrar";authAviso=null;
           if(location.hash!=="#/hoje")location.hash="#/hoje";render();
@@ -3031,7 +3100,8 @@ function ligarLogin(){
       if(authModo==="cadastro"){
         guardarEmpresaPendente(email,empresa);
         const r=await sbFetch("/auth/v1/signup",{method:"POST",
-          body:{email,password:senha,data:{empresa_nome:empresa}}},false);
+          body:{email,password:senha,data:{empresa_nome:empresa,
+            aceite_termos_em:new Date().toISOString()}}},false);
         if(!r.ok){registrarFalha();mostrarErro(mensagemErroAuth(r.status,r.dados));return}
         if(r.dados?.access_token){guardarSessao(r.dados);await aposLogin(empresa)}
         else{authModo="entrar";authAviso="Conta criada! Confirme seu e-mail pelo link enviado e depois entre aqui.";render();return}
@@ -3051,12 +3121,14 @@ function ligarLogin(){
       mostrarErro("Sem conexão ou servidor indisponível. Confira sua internet e tente de novo.");
     }finally{
       if(document.body.contains(btn)&&!bloqueadoAte()){btn.disabled=false;
-        btn.textContent=authModo==="cadastro"?"Criar conta e entrar":authModo==="empresa"?"Salvar e entrar":"Entrar"}
+        btn.textContent=authModo==="cadastro"?"Criar conta e entrar":authModo==="empresa"?"Salvar e entrar"
+          :authModo==="recuperar"?"Enviar link de recuperação":authModo==="nova-senha"?"Salvar nova senha":"Entrar"}
       travarSeBloqueado();
     }
   });
 }
 async function iniciarAuth(){
+  if(capturarRecuperacao()){authPronto=true;render();return}
   try{const raw=sessionStorage.getItem(SESSAO_KEY);
     if(raw)sessao=JSON.parse(raw)}catch(_){sessao=null}
   if(!sessao?.access_token){authPronto=true;render();return}
@@ -3082,6 +3154,121 @@ async function iniciarAuth(){
   authPronto=true;render();
 }
 
+/* ---------------- Termos e Privacidade/LGPD ----------------
+   Texto simples e honesto, sem prometer o que não existe. Acessível
+   sem login (#/termos, #/privacidade) e linkado no login e em
+   Configurações. */
+function screenLegal(tipo){
+  const termos=tipo==="termos";
+  const corpo=termos?`
+    <h2>O que é o ClimaSul OS</h2>
+    <p>Sistema pra empresa de climatização e serviços organizar orçamentos,
+    ordens de serviço, agenda, clientes e financeiro. Hoje ele está em
+    <b>fase de piloto</b>: pode mudar, ganhar e perder funções, e ainda não
+    é um produto final vendido com garantia de disponibilidade.</p>
+    <h2>Sua conta e sua empresa</h2>
+    <p>Você cria a conta com e-mail e senha e cadastra sua empresa. Quem tem
+    a senha entra nos dados da empresa — guarde a senha e não compartilhe
+    com quem não deve ver orçamentos e valores. Cada empresa só enxerga os
+    próprios dados; uma empresa não vê os dados da outra.</p>
+    <h2>O que você cadastra é seu</h2>
+    <p>Clientes, orçamentos, ordens e valores que você lança continuam sendo
+    seus. Em Configurações você pode <b>exportar seus dados</b> em arquivo
+    (JSON/CSV) quando quiser, sem pedir permissão. Você é responsável por
+    conferir os dados que lança e pelos orçamentos que envia aos seus
+    clientes.</p>
+    <h2>Link de aprovação e PDF</h2>
+    <p>O link de aprovação do orçamento abre sem login pra quem tiver o
+    link — envie só pro cliente certo. Se mandar pra pessoa errada, revogue
+    o link no orçamento pra gerar outro. O PDF é gerado no seu aparelho.</p>
+    <h2>Preço e cobrança</h2>
+    <p>Durante o piloto não há cobrança automática dentro do sistema.
+    Qualquer preço futuro será avisado antes de valer — nada é cobrado sem
+    você saber e aceitar.</p>
+    <h2>Limites honestos</h2>
+    <p>Fazemos o razoável pra manter o sistema no ar e os dados seguros,
+    mas não prometemos funcionamento sem interrupção nem backup infinito:
+    exporte seus dados de tempos em tempos. Se algo sair do ar, os dados
+    já salvos no banco não somem por isso.</p>
+    <h2>Encerrar</h2>
+    <p>Você pode parar de usar quando quiser e pedir a exclusão da conta e
+    dos dados da empresa (veja como na página de Privacidade). Antes de
+    excluir, exporte o que quiser guardar.</p>`
+  :`
+    <h2>O que a gente coleta</h2>
+    <p>Pra funcionar, o sistema guarda: seu <b>e-mail de login</b> e o nome
+    da empresa; e os dados que você cadastra dos <b>seus clientes</b> —
+    nome, telefone/WhatsApp, endereço e observações — junto com
+    orçamentos, ordens de serviço, agenda, pagamentos, fotos de
+    antes/depois e assinaturas que você registrar. Não coletamos dado que
+    o sistema não usa.</p>
+    <h2>Pra quê</h2>
+    <p>Só pra você operar sua empresa: montar orçamento, aprovar pelo link,
+    executar a ordem, cobrar e lembrar retorno. Não vendemos dados, não
+    usamos pra propaganda e não mostramos seus clientes pra outra empresa.</p>
+    <h2>Onde fica e como é protegido</h2>
+    <p>Os dados ficam em banco de dados do provedor Supabase, em servidor
+    em <b>São Paulo (Brasil)</b>. Sua senha nunca fica guardada em texto:
+    o provedor guarda só o <b>hash</b> dela, e a gente nunca vê sua senha.
+    Cada empresa é isolada das outras por regra no próprio banco, e as
+    fotos ficam em área privada, acessível só com link temporário gerado
+    pra sua empresa.</p>
+    <h2>Seus direitos (LGPD)</h2>
+    <p>Você pode pedir <b>acesso</b> aos dados, <b>correção</b> do que
+    estiver errado e <b>exclusão</b> da conta e dos dados da empresa.
+    Parte disso você mesmo faz: editar nos cadastros e exportar tudo em
+    Configurações. Se um cliente seu pedir pra sair dos seus cadastros,
+    apague ou corrija o cadastro dele no sistema.</p>
+    <h2>Como pedir exclusão</h2>
+    <p>Peça pelo canal de contato de quem te apresentou o sistema (durante
+    o piloto, é direto com a gente), informando o e-mail da conta.
+    Confirmamos que é você, exportamos o que você quiser guardar e
+    apagamos a conta e os dados da empresa. Registros que a lei manda
+    guardar podem ser mantidos pelo prazo legal.</p>
+    <h2>Piloto, sem promessa falsa</h2>
+    <p>O sistema está em piloto: ainda não temos todos os processos de uma
+    empresa grande (como encarregado de dados formal ou certificações).
+    O que existe hoje é o descrito acima — se mudar, esta página muda
+    junto e avisamos no sistema.</p>`;
+  return `<div class="auth-wrap legal-wrap">
+  <button class="icon-btn auth-tema" id="btn-tema" aria-label="Alternar tema claro/escuro" aria-pressed="${temaAtual()==="dark"}">${temaAtual()==="dark"?icons.sol:icons.lua}</button>
+  <main class="auth-card legal-card card">
+    <div class="logo auth-logo"><div class="logo-mark">${icons.floco}</div>
+      <div><b>ClimaSul OS</b><span>Orçamentos e ordens de serviço</span></div></div>
+    <h1>${termos?"Termos de Uso":"Privacidade e LGPD"}</h1>
+    <p class="muted">Texto simples, sem juridiquês. Vale enquanto o sistema está em piloto.</p>
+    <div class="legal-texto">${corpo}</div>
+    <div class="row">
+      <a class="btn ghost" href="#/hoje">Voltar</a>
+      <a class="btn ghost" href="#/${termos?"privacidade":"termos"}">${termos?"Privacidade e LGPD":"Termos de Uso"}</a>
+    </div>
+  </main></div>`;
+}
+function ligarLegal(){
+  $("#btn-tema")?.addEventListener("click",alternarTema);
+}
+/* Retorno do link "esqueci minha senha": o Supabase volta pra URL do
+   site com #access_token=...&type=recovery. Captura o token só em
+   memória, limpa a URL e abre a tela de nova senha. */
+function capturarRecuperacao(){
+  const h=location.hash.replace(/^#/,"");
+  if(!h.includes("access_token=")&&!h.includes("error="))return false;
+  const params=new URLSearchParams(h);
+  if(params.get("type")==="recovery"&&params.get("access_token")){
+    recuperacaoToken=params.get("access_token");
+    authModo="nova-senha";authAviso=null;
+    try{history.replaceState(null,"",location.pathname+location.search+"#/nova-senha")}catch(_){ }
+    return true;
+  }
+  if(params.get("error")){
+    authModo="entrar";
+    authAviso="Esse link não vale mais (pode ter vencido ou já ter sido usado). Peça um novo em “Esqueci minha senha”.";
+    try{history.replaceState(null,"",location.pathname+location.search+"#/hoje")}catch(_){ }
+    return true;
+  }
+  return false;
+}
+
 /* ---------------- roteador ---------------- */
 function parseRota(){
   const h=location.hash.replace(/^#\/?/,"");
@@ -3095,7 +3282,11 @@ function render(){
   const{partes,params}=parseRota();
   const app=$("#app");
   let html="",ligar=null;
-  if(partes[0]==="o"&&partes[1]){estadoParaTokenPublico(partes[1]);
+  if(partes[0]==="termos"||partes[0]==="privacidade"){
+    html=screenLegal(partes[0]);ligar=ligarLegal}
+  else if(partes[0]==="nova-senha"&&authModo==="nova-senha"){
+    html=screenLogin();ligar=ligarLogin}
+  else if(partes[0]==="o"&&partes[1]){estadoParaTokenPublico(partes[1]);
     const pv=params.get("preview")==="1";
     html=screenPublica(partes[1],pv);ligar=()=>ligarPublica(partes[1],pv)}
   else if(!authPronto){html=`<div class="auth-wrap"><main class="auth-card card">
